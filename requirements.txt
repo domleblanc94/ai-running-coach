@@ -5,3 +5,6 @@ requests>=2.32,<3
 
 # MIT-licensed FIT decoder for official original-file activity detail imports.
 fitdecode==0.11.0
+
+# Windows has no system IANA timezone database for canonical athlete dates.
+tzdata>=2025.2; platform_system == "Windows"

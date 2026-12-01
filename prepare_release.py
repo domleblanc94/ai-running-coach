@@ -8,6 +8,9 @@ import zipfile
 
 SOURCE_FILES=["session_review.py","garmin_fit.py","activity_details.py","coaching_mode.py","coach_chat_service.py","coach_mcp.py","training_phases.py","coaching_detail.py","session_instructions.py","race_elevation.py","race_gpx.py","race_planner.py","race_exports.py","build_demo_site.py","demo_data.py","sports.py","source_policy.py","import_activities.py","ai_coach.py","planning_engine.py","training_calendar.py","model_provider.py","migrate_plan.py","database_manager.py","garmin_sync.py","garmin_personal_api.py","workout_schema.py","parse_coach_output.py","cron_daily_update.py","generate_dashboard.py","dashboard_template.py","dashboard_panels.py","publish_if_ready.py","health_status.py","coach_checkin.py","coaching_eval.py","eval_cases.json","setup_coach.py","run_offline_tests.py","README.md","requirements.txt","pyproject.toml",".env.example",".gitignore","prepare_release.py"]
 
+# Explicit source-only Milestone 2 package allowlist; no runtime state.
+SOURCE_FILES += ["multisport_coach/__init__.py", "multisport_coach/domain.py", "multisport_coach/application.py", "multisport_coach/adapters.py", "multisport_coach/storage/__init__.py", "multisport_coach/storage/database.py", "multisport_coach/migration.py", "multisport_coach/backup.py", "multisport_coach/projections.py"]
+
 def build_release(source,output,create_archive=True):
     source=Path(source).resolve();output=Path(output).resolve()
     if output==source or source in output.parents and output.relative_to(source).parts[0] not in {"release","dist"}:
