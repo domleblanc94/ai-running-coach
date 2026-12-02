@@ -107,7 +107,9 @@ def validate_backup(backup):
             ledger = [tuple(row) for row in conn.execute("SELECT version,checksum FROM schema_migrations ORDER BY version")]
             expected = [(version, digest(list(statements))) for version, statements in MIGRATIONS]
             columns = {row[1] for row in conn.execute("PRAGMA table_info(workspace_owner)")}
-            if ledger != expected or columns != {"singleton", "owner", "token", "expires_at"}:
+            # A verified older prefix is a valid offline recovery point. Restore
+            # never upgrades or activates it; an explicit later initialize does.
+            if not ledger or len(ledger) > len(expected) or ledger != expected[:len(ledger)] or columns != {"singleton", "owner", "token", "expires_at"}:
                 raise MigrationConflict("Unsupported backup schema or ownership format")
         except sqlite3.DatabaseError as error:
             raise MigrationConflict("Unsupported backup schema") from error

@@ -16,6 +16,16 @@ class StandaloneAdapter:
     def query(self, operation, **parameters):
         return self.service.query(operation, self.principal, **parameters)
 
+    def activity_details(self, identity, *, components=None):
+        return self.query("activity_details", identity=identity, components=components)
+
+    def get_ingest_job(self, job_id):
+        return self.query("get_ingest_job", job_id=job_id)
+
+    def ingest_status(self, account_scope):
+        return self.query("ingest_status", account_scope=account_scope)
+
+
 
 class HomeAssistantAdapter(StandaloneAdapter):
     """Local authenticated human HA contract adapter."""

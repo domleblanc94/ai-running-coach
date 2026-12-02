@@ -11,6 +11,9 @@ SOURCE_FILES=["session_review.py","garmin_fit.py","activity_details.py","coachin
 # Explicit source-only Milestone 2 package allowlist; no runtime state.
 SOURCE_FILES += ["multisport_coach/__init__.py", "multisport_coach/domain.py", "multisport_coach/application.py", "multisport_coach/adapters.py", "multisport_coach/storage/__init__.py", "multisport_coach/storage/database.py", "multisport_coach/migration.py", "multisport_coach/backup.py", "multisport_coach/projections.py"]
 
+# Explicit M3 source allowlist; credentials and runtime state remain excluded.
+SOURCE_FILES += ["multisport_coach/ingestion_contracts.py", "multisport_coach/detail_queries.py", "multisport_coach/storage/schema_v2.py", "multisport_coach/storage/ingestion_repository.py", "multisport_coach/ingestion/__init__.py", "multisport_coach/ingestion/provider.py", "multisport_coach/ingestion/normalizer.py", "multisport_coach/ingestion/worker.py"]
+
 def build_release(source,output,create_archive=True):
     source=Path(source).resolve();output=Path(output).resolve()
     if output==source or source in output.parents and output.relative_to(source).parts[0] not in {"release","dist"}:

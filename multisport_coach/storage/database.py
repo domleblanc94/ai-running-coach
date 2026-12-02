@@ -45,7 +45,9 @@ _SCHEMA = (
     "CREATE TABLE workspace_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1),owner TEXT NOT NULL,token INTEGER NOT NULL,expires_at REAL NOT NULL)",
     "CREATE TABLE outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,projection_key TEXT NOT NULL,watermark TEXT NOT NULL,payload TEXT NOT NULL,content_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','published','failed')),artifact_hash TEXT,error_code TEXT,UNIQUE(projection_key,watermark))",
 )
-MIGRATIONS = ((1, _SCHEMA),)
+from .schema_v2 import SCHEMA_V2
+
+MIGRATIONS = ((1, _SCHEMA), (2, SCHEMA_V2))
 
 
 class Database:

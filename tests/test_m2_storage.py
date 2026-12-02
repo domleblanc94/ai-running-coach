@@ -25,14 +25,14 @@ class StorageTests(unittest.TestCase):
     def test_migrations_noop_checksum_newer_and_atomic_rollback(self):
         self.db.initialize()
         with self.assertRaises(StorageError) as raised:
-            self.db.initialize(((1, ('CREATE TABLE wrong(x)',)),))
+            self.db.initialize(((1, ('CREATE TABLE wrong(x)',)),) + MIGRATIONS[1:])
         self.assertEqual(raised.exception.code, 'migration_checksum_mismatch')
         with self.assertRaises(sqlite3.OperationalError):
-            self.db.initialize(MIGRATIONS + ((2, ('CREATE TABLE partial(x)', 'INVALID SQL')),))
+            self.db.initialize(MIGRATIONS + ((len(MIGRATIONS)+1, ('CREATE TABLE partial(x)', 'INVALID SQL')),))
         with self.db.read() as tx:
             self.assertIsNone(tx.connection.execute("SELECT name FROM sqlite_master WHERE name='partial'").fetchone())
         with closing(sqlite3.connect(self.path)) as connection:
-            connection.execute("INSERT INTO schema_migrations VALUES(2,'future',0)")
+            connection.execute("INSERT INTO schema_migrations VALUES(99,'future',0)")
             connection.commit()
         with self.assertRaises(StorageError) as raised:
             self.db.initialize()
@@ -87,7 +87,7 @@ class StorageTests(unittest.TestCase):
                 pass
         self.assertFalse(missing.exists())
         with closing(sqlite3.connect(self.path)) as connection:
-            connection.execute("INSERT INTO schema_migrations VALUES(2,'future',0)")
+            connection.execute("INSERT INTO schema_migrations VALUES(99,'future',0)")
             connection.commit()
         with self.assertRaises(StorageError):
             self.db.acquire_lease('worker', now=101)

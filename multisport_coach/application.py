@@ -3,16 +3,18 @@ from datetime import datetime, timezone, date
 import json
 from source_policy import approved_activity_source
 from .projections import enqueue_canonical_export
+from .ingestion_contracts import SUMMARY_FIELDS
 from .domain import API_VERSION, KINDS, DomainError, Principal, fields, require, text, validate, vector
 
 
 MATERIAL_KINDS = KINDS | {"activity", "detail", "course", "strategy"}
-ACTIVITY_FIELDS = {"legacy_id", "sport", "normalized_type", "start_time", "start_date", "distance_m", "duration_seconds", "elapsed_time_s", "training_load", "source", "metrics_source", "stream_source", "source_activity_id", "provider", "account_scope", "coverage"}
+ACTIVITY_FIELDS = SUMMARY_FIELDS | {"legacy_id", "duration_seconds"}
 
 
 class CoachService:
-    def __init__(self, database, lease, *, clock=None):
+    def __init__(self, database, lease, *, clock=None, ingestion_repository=None):
         self.database, self.lease = database, lease
+        self.ingestion_repository = ingestion_repository
         self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
 
     def _bounded(self, result):
@@ -258,10 +260,22 @@ class CoachService:
         data = row["payload"]
         return data.get("account_scope") not in {None, "", "legacy-unbound"} and approved_activity_source(data.get("source")) and all(data.get(name) is None or approved_activity_source(data[name]) for name in ("metrics_source", "stream_source"))
 
-    def query(self, operation, principal, *, kind=None, entity_id=None, limit=100, cursor=None):
+    def query(self, operation, principal, *, kind=None, entity_id=None, limit=100, cursor=None, identity=None, components=None, job_id=None, account_scope=None):
         require(isinstance(principal, Principal), "Trusted principal required")
         if principal.installation_id != self.database.installation_id:
             raise DomainError("forbidden", "Wrong installation")
+        if operation in {"activity_details", "get_ingest_job", "ingest_status"}:
+            require(kind is None and cursor is None and limit == 100, "Use independent component selections for detail queries")
+            if entity_id is not None:
+                require(operation == "activity_details" and identity is None, "Conflicting ingestion query identity")
+                identity = {"activity_id": entity_id}
+            from .detail_queries import SavedIngestionQueries
+            repository = self.ingestion_repository
+            if repository is None:
+                from .storage.ingestion_repository import IngestionRepository
+                repository = IngestionRepository(self.database)
+            return SavedIngestionQueries(self, repository).run(operation, principal, identity=identity, components=components, job_id=job_id, account_scope=account_scope)
+        require(identity is None and components is None and job_id is None and account_scope is None, "Ingestion parameters require a saved ingestion query")
         require(type(limit) is int and 1 <= limit <= 100, "Query limit must be 1..100")
         with self.database.read() as tx:
             offset = 0
@@ -297,4 +311,3 @@ class CoachService:
             else:
                 raise DomainError("invalid_input", "Unsupported query")
             return self._bounded({"ok": True, "status": "read", "value": value, "revisions": self._result_vector(tx, principal, value), "as_of": self.clock(), "coverage": {"limit_per_kind": limit, "counts": {name: tx.count(name, principal.athlete_id) for name in sorted(MATERIAL_KINDS)}}, "warnings": self._schedule_warnings(tx, principal)})
-
