@@ -46,8 +46,9 @@ _SCHEMA = (
     "CREATE TABLE outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,projection_key TEXT NOT NULL,watermark TEXT NOT NULL,payload TEXT NOT NULL,content_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','published','failed')),artifact_hash TEXT,error_code TEXT,UNIQUE(projection_key,watermark))",
 )
 from .schema_v2 import SCHEMA_V2
+from .schema_v3 import SCHEMA_V3
 
-MIGRATIONS = ((1, _SCHEMA), (2, SCHEMA_V2))
+MIGRATIONS = ((1, _SCHEMA), (2, SCHEMA_V2), (3, SCHEMA_V3))
 
 
 class Database:

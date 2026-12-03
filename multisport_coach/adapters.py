@@ -16,6 +16,18 @@ class StandaloneAdapter:
     def query(self, operation, **parameters):
         return self.service.query(operation, self.principal, **parameters)
 
+    def request_review(self, envelope):
+        return self.command("request_review", envelope)
+
+    def coaching_readiness(self):
+        return self.query("coaching_readiness")
+
+    def coaching_health(self):
+        return self.query("coaching_health")
+
+    def coaching_job(self, job_id):
+        return self.query("coaching_job", job_id=job_id)
+
     def activity_details(self, identity, *, components=None):
         return self.query("activity_details", identity=identity, components=components)
 

@@ -1,0 +1,21 @@
+"""Append-only M4 coaching ledger; source HTTP budgets remain independent."""
+
+SCHEMA_V3 = (
+    "CREATE TABLE coaching_policy(installation_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,daily_limit INTEGER NOT NULL,run_limit INTEGER NOT NULL,max_attempts INTEGER NOT NULL,cooldown_until REAL NOT NULL DEFAULT 0,cooldown_reason TEXT,cooldown_method TEXT)",
+    "CREATE TABLE coaching_snapshots(snapshot_id TEXT PRIMARY KEY,installation_id TEXT NOT NULL,athlete_id TEXT NOT NULL,content_hash TEXT NOT NULL,payload TEXT NOT NULL,created_at REAL NOT NULL)",
+    "CREATE INDEX coaching_snapshots_scope ON coaching_snapshots(installation_id,athlete_id,content_hash)",
+    "CREATE TABLE coaching_jobs(job_id TEXT PRIMARY KEY,installation_id TEXT NOT NULL,athlete_id TEXT NOT NULL,snapshot_id TEXT NOT NULL,fingerprint TEXT NOT NULL,operation TEXT NOT NULL,question TEXT NOT NULL,origin TEXT NOT NULL,trigger TEXT NOT NULL,run_id TEXT NOT NULL,policy_revision INTEGER NOT NULL,state TEXT NOT NULL,ready_at REAL NOT NULL,deadline REAL NOT NULL,last_attempt_id TEXT,successful_review_id TEXT,created_at REAL NOT NULL,updated_at REAL NOT NULL,error_code TEXT,generation INTEGER NOT NULL DEFAULT 0,predecessor_job_id TEXT,UNIQUE(installation_id,athlete_id,fingerprint,generation),FOREIGN KEY(snapshot_id) REFERENCES coaching_snapshots(snapshot_id),FOREIGN KEY(predecessor_job_id) REFERENCES coaching_jobs(job_id))",
+    "CREATE TABLE coaching_attempts(attempt_id TEXT PRIMARY KEY,installation_id TEXT NOT NULL,athlete_id TEXT NOT NULL,job_id TEXT NOT NULL,attempt_no INTEGER NOT NULL,request_key TEXT NOT NULL,dispatch_token TEXT NOT NULL,writer_owner TEXT NOT NULL,writer_fence INTEGER NOT NULL,phase TEXT NOT NULL,budget_state TEXT NOT NULL,utc_day TEXT NOT NULL,run_id TEXT NOT NULL,reserved_at REAL NOT NULL,dispatched_at REAL,response_at REAL,completed_at REAL,provider_request_id TEXT,response TEXT,response_hash TEXT,usage TEXT,transport_outcome TEXT,error_code TEXT,retry_at REAL,validation_status TEXT,proposal_id TEXT,application_status TEXT NOT NULL DEFAULT 'not_applied',prepared TEXT,transport_result TEXT,UNIQUE(job_id,attempt_no),UNIQUE(installation_id,request_key),FOREIGN KEY(job_id) REFERENCES coaching_jobs(job_id))",
+    "CREATE INDEX coaching_attempts_day ON coaching_attempts(installation_id,utc_day,budget_state)",
+    "CREATE INDEX coaching_attempts_run ON coaching_attempts(installation_id,run_id,budget_state)",
+    "CREATE TABLE coaching_extra_allowances(installation_id TEXT NOT NULL,utc_day TEXT NOT NULL,amount INTEGER NOT NULL,PRIMARY KEY(installation_id,utc_day))",
+    "CREATE TABLE coaching_decisions(decision_id TEXT PRIMARY KEY,installation_id TEXT NOT NULL,athlete_id TEXT,job_id TEXT,attempt_id TEXT,kind TEXT NOT NULL,actor TEXT NOT NULL,reason TEXT NOT NULL,payload TEXT NOT NULL,created_at REAL NOT NULL)",
+    "CREATE TABLE coaching_reviews(review_id TEXT PRIMARY KEY,installation_id TEXT NOT NULL,athlete_id TEXT NOT NULL,attempt_id TEXT NOT NULL,snapshot_id TEXT NOT NULL,payload TEXT NOT NULL,created_at REAL NOT NULL,FOREIGN KEY(attempt_id) REFERENCES coaching_attempts(attempt_id),FOREIGN KEY(snapshot_id) REFERENCES coaching_snapshots(snapshot_id))",
+    "CREATE INDEX coaching_reviews_scope ON coaching_reviews(installation_id,athlete_id,created_at)",
+    "CREATE TABLE coaching_validations(validation_id TEXT PRIMARY KEY,installation_id TEXT NOT NULL,athlete_id TEXT NOT NULL,attempt_id TEXT NOT NULL,validator_version TEXT NOT NULL,outcome TEXT NOT NULL,review_id TEXT,proposal_id TEXT,error_code TEXT,created_at REAL NOT NULL,FOREIGN KEY(attempt_id) REFERENCES coaching_attempts(attempt_id),FOREIGN KEY(review_id) REFERENCES coaching_reviews(review_id))",
+    "CREATE TABLE coaching_applications(application_id TEXT PRIMARY KEY,installation_id TEXT NOT NULL,athlete_id TEXT NOT NULL,attempt_id TEXT NOT NULL,proposal_id TEXT NOT NULL,outcome TEXT NOT NULL,revisions TEXT NOT NULL,created_at REAL NOT NULL,FOREIGN KEY(attempt_id) REFERENCES coaching_attempts(attempt_id))",
+) + tuple(
+    f"CREATE TRIGGER {table}_immutable_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'immutable coaching record'); END"
+    for table in ('coaching_snapshots', 'coaching_decisions', 'coaching_reviews', 'coaching_validations', 'coaching_applications')
+    for operation in ('UPDATE', 'DELETE')
+)

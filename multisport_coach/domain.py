@@ -69,6 +69,9 @@ def ids(value):
 def validate(kind, data):
     """Return normalized JSON-shaped entity; reject unsupported fields and NaN."""
     require(kind in KINDS, "Unsupported aggregate kind")
+    if kind in {"profile", "availability", "report"}:
+        from .profile_contracts import validate_profile, validate_availability, validate_report
+        return {"profile": validate_profile, "availability": validate_availability, "report": validate_report}[kind](data)
     schemas = {
         "profile": ({"timezone", "mode", "sport_zones"}, {"timezone"}),
         "availability": ({"timezone", "weekly_minutes", "exceptions"}, {"timezone", "weekly_minutes"}),

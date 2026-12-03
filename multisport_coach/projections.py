@@ -17,6 +17,7 @@ from .storage import StorageError, canonical, digest
 
 def enqueue_canonical_export(tx, athlete_id):
     profiles = tx.list('profile', athlete_id, limit=2)
+    availability = tx.list('availability', athlete_id, limit=2)
     if tx.count('plan', athlete_id) > 1000:
         raise StorageError('invalid_input', {'reason': 'projection_plan_limit'})
     plans = [row for row in tx.list('plan', athlete_id, limit=1000) if row['payload'].get('active', True)]
@@ -29,26 +30,32 @@ def enqueue_canonical_export(tx, athlete_id):
         sessions = [tx.get('session', row['id']) for row in rows]
         if len(sessions) > 10000:
             raise StorageError('invalid_input', {'reason': 'projection_session_limit'})
-    watermark = tx.collection_vector(athlete_id, {'profile', 'plan', 'session'})
-    snapshot = {'format': 1, 'athlete_id': athlete_id, 'profile': profiles[0] if profiles else None, 'plan': plan, 'sessions': sessions, 'watermark': watermark}
+    watermark = tx.collection_vector(athlete_id, {'profile', 'availability', 'plan', 'session'})
+    snapshot = {'format': 1, 'athlete_id': athlete_id, 'profile': profiles[0] if profiles else None, 'availability': availability[0] if availability else None, 'plan': plan, 'sessions': sessions, 'watermark': watermark}
     return tx.enqueue_projection('canonical_export:' + athlete_id, watermark, snapshot)
 
 
 def _files(snapshot):
     # Omitted/null canonical measurements remain omitted/null. Never fill a target.
     profile = snapshot['profile']
-    lines = ['# Athlete profile — M2 canonical subset', '', '> Format: multisport-coach.canonical-profile-markdown v1. Edit through the application.', '', '**Source revisions:** ' + canonical(snapshot['watermark']), '', 'Supported subset: timezone, selected coaching mode and sport zone configurations. Other profile facts remain in the separate original 1.7 preservation archive. This partial export does not activate coaching or assert a complete athlete profile. Migration blockers are recorded in the separate reconciliation report; this renderer does not clear them.', '']
+    lines = ['# Athlete profile â€” M2 canonical subset', '', '> Format: multisport-coach.canonical-profile-markdown v1. Edit through the application.', '', '**Source revisions:** ' + canonical(snapshot['watermark']), '', 'Supported subset: timezone, selected coaching mode and sport zone configurations. Other profile facts remain in the separate original 1.7 preservation archive. This partial export does not activate coaching or assert a complete athlete profile. Migration blockers are recorded in the separate reconciliation report; this renderer does not clear them.', '']
     if profile is None:
         lines.append('Profile not configured.')
     else:
         data = profile['payload']
         lines += ['**Timezone:** ' + str(data['timezone']), '**Coaching Mode:** ' + str(data.get('mode', 'unknown')), '', '## Sport zones', '', '```json', json.dumps(data.get('sport_zones'), indent=2, ensure_ascii=False), '```']
+    if profile and profile['payload'].get('schema_version') == 2:
+        lines[0] = '# Athlete profile — M4 typed canonical facts'
+        lines[6] = 'Supported typed profile schema 2 with optional unknowns, provenance and reconciliation preserved. This is not 1.7 parser input and does not clear migration blockers or activate production coaching.'
+        lines += ['', '## Typed canonical profile (lossless JSON)', '', '```json', json.dumps(profile['payload'], indent=2, ensure_ascii=False, allow_nan=False), '```']
+    if snapshot.get('availability'):
+        lines += ['', '## Typed canonical availability (lossless JSON)', '', '```json', json.dumps(snapshot['availability']['payload'], indent=2, ensure_ascii=False, allow_nan=False), '```']
     plan = snapshot['plan']
     payload = dict(plan['payload']) if plan else {}
     payload.update({'format': 'multisport-coach.canonical-plan', 'format_version': 1, 'revision': plan['revision'] if plan else None, 'sessions': [dict(row['payload'], id=row['id']) for row in snapshot['sessions']], '_canonical': {'format': 1, 'plan_id': plan['id'] if plan else None, 'source_revisions': snapshot['watermark'], 'snapshot_hash': digest(snapshot), 'status': 'current' if plan else 'not_configured', 'scope': 'M2 supported canonical subset; not 1.7 parser input or coaching activation'}})
-    plan_lines = ['# Training plan — M2 canonical export', '', '> Format: multisport-coach.canonical-plan-markdown v1. This supported subset is not 1.7 parser input and does not activate coaching.', '', '**Source revisions:** ' + canonical(snapshot['watermark']), '', 'Title: ' + str(payload.get('title', 'Not configured')), '']
+    plan_lines = ['# Training plan â€” M2 canonical export', '', '> Format: multisport-coach.canonical-plan-markdown v1. This supported subset is not 1.7 parser input and does not activate coaching.', '', '**Source revisions:** ' + canonical(snapshot['watermark']), '', 'Title: ' + str(payload.get('title', 'Not configured')), '']
     for session in payload['sessions']:
-        plan_lines += ['## ' + session['date'] + ' — ' + session['sport'] + ' (' + session['id'] + ')', '', session['instructions'], '', 'Duration minutes: ' + ('unknown' if session.get('duration_minutes') is None else str(session['duration_minutes'])), 'Distance metres: ' + ('unknown' if session.get('distance_m') is None else str(session['distance_m'])), '']
+        plan_lines += ['## ' + session['date'] + ' â€” ' + session['sport'] + ' (' + session['id'] + ')', '', session['instructions'], '', 'Duration minutes: ' + ('unknown' if session.get('duration_minutes') is None else str(session['duration_minutes'])), 'Distance metres: ' + ('unknown' if session.get('distance_m') is None else str(session['distance_m'])), '']
     if not payload['sessions']:
         plan_lines.append('No canonical sessions configured.')
     return {'athlete.md': ('\n'.join(lines) + '\n').encode('utf-8'), 'training_plan.json': (json.dumps(payload, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8'), 'training_plan.md': ('\n'.join(plan_lines) + '\n').encode('utf-8')}
