@@ -16,6 +16,30 @@ class StandaloneAdapter:
     def query(self, operation, **parameters):
         return self.service.query(operation, self.principal, **parameters)
 
+    def confirm_outcome(self, envelope):
+        return self.command("confirm_outcome", envelope)
+
+    def move_session(self, envelope):
+        return self.command("move_session", envelope)
+
+    def swap_sessions(self, envelope):
+        return self.command("swap_sessions", envelope)
+
+    def session_review(self, session_id, **selection):
+        return self.query("session_review", session_id=session_id, **selection)
+
+    def report_history(self, report_id, **selection):
+        return self.query("report_history", report_id=report_id, **selection)
+
+    def training_comparison(self, spec):
+        return self.query("training_comparison", spec=spec)
+
+    def save_chart(self, envelope):
+        return self.command("save_chart", envelope)
+
+    def evaluate_chart(self, chart_id):
+        return self.query("evaluate_chart", chart_id=chart_id)
+
     def request_review(self, envelope):
         return self.command("request_review", envelope)
 

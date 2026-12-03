@@ -64,7 +64,19 @@ class ReviewWorker:
         if previous and previous["phase"] == "response_received":
             return self._validate(principal, previous)
         if job["state"] not in {"queued", "retry_wait"}:
-            return {"status": job["state"], "job_id": job_id, "attempt_id": job.get("last_attempt_id")}
+            return {"status": job["state"], "job_id": job_id, "attempt_id": job.get("last_attempt_id"),
+                    **({"code": job["error_code"]} if job.get("error_code") else {})}
+        from .storage.training_repository import TrainingRepository
+        with self.database.read() as tx:
+            if TrainingRepository(self.database).has_reconciliation_issues(tx, principal.athlete_id):
+                return {"status": "not_ready", "job_id": job_id, "code": "training_history_reconciliation"}
+        from .evidence import require_current_training_policy
+        try:
+            require_current_training_policy(snapshot)
+        except DomainError as error:
+            code = error.details["reason"]
+            self.repository.mark_preflight_failure(self.lease, job_id, code, now=self.clock())
+            return {"status": "blocked_input", "job_id": job_id, "code": code}
         if not self._lease_covers(job["deadline"]):
             return {"status": "not_ready", "job_id": job_id, "code": "workspace_lease_coverage"}
         try:

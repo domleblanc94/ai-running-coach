@@ -7,7 +7,7 @@ from .ingestion_contracts import SUMMARY_FIELDS
 from .domain import API_VERSION, KINDS, DomainError, Principal, fields, require, text, validate, vector
 
 
-MATERIAL_KINDS = KINDS | {"activity", "detail", "course", "strategy"}
+MATERIAL_KINDS = (KINDS - {"chart"}) | {"activity", "detail", "course", "strategy"}
 ACTIVITY_FIELDS = SUMMARY_FIELDS | {"legacy_id", "duration_seconds"}
 
 
@@ -107,6 +107,15 @@ class CoachService:
                 old = self._owned(tx, principal, kind, data["supersedes_id"])
                 require(f"{kind}:{old['id']}" in expected, "Correction requires previous revision")
         self._reference_validation(tx, principal, kind, data)
+        if kind == "report":
+            self._training_repo().append_report(tx, principal.athlete_id, entity_id, data, expected_report_id=data.get("supersedes_id"), actor=principal.actor_id, recorded_at=self.clock())
+            return tx.get("report", entity_id)
+        if kind == "outcome":
+            from .training_outcomes import TrainingOutcomes
+            session_key = f"session:{data['session_id']}"
+            require(session_key in expected, "Legacy outcome command requires current session revision")
+            TrainingOutcomes(self, self._training_repo()).confirm(tx, principal, {"id": entity_id, "reported": True, "session_id": data["session_id"], "session_revision": expected[session_key], "expected_outcome_id": data.get("supersedes_id"), "completion": data["completion"], "links": [{"activity_id": activity_id, "role": "whole", "exclusive": True} for activity_id in data["activity_ids"]], "report_ids": data["report_ids"], "experienced_date": None, "comment": "Explicit legacy-compatible confirmation; experience date was not supplied"}, expected)
+            return tx.get("outcome", entity_id)
         return tx.put(kind, entity_id, principal.athlete_id, data, expected[key])
 
     def _today(self, tx, principal):
@@ -121,6 +130,7 @@ class CoachService:
 
     def _validate_schedule(self, tx, principal, changed_ids):
         sessions = [self._owned(tx, principal, "session", entity_id) for entity_id in changed_ids]
+        sessions = [row for row in sessions if self._owned(tx, principal, "plan", row["payload"]["plan_id"])["payload"].get("active", True)]
         today = self._today(tx, principal)
         dates = {row["payload"]["date"] for row in sessions if row["id"] in changed_ids and row["payload"]["date"] >= today and row["payload"]["sport"] != "rest"}
         availability = tx.list("availability", principal.athlete_id, limit=1)
@@ -141,14 +151,14 @@ class CoachService:
             require(continuous is None or data.get("duration_minutes") is None or data["duration_minutes"] <= continuous, "Session cannot span separate availability windows")
             if cap is not None:
                 require(cap > 0 and (data.get("duration_minutes") is None or data["duration_minutes"] <= cap), "Session exceeds sport/window availability")
-                sport_total = tx.connection.execute("SELECT COALESCE(SUM(json_extract(r.payload,'$.duration_minutes')),0) FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='session' AND e.athlete_id=? AND json_extract(r.payload,'$.date')=? AND json_extract(r.payload,'$.sport')=?", (principal.athlete_id, data["date"], sport)).fetchone()[0]
+                sport_total = tx.connection.execute("SELECT COALESCE(SUM(json_extract(r.payload,'$.duration_minutes')),0) FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='session' AND e.athlete_id=? AND json_extract(r.payload,'$.date')=? AND json_extract(r.payload,'$.sport')=? AND EXISTS(SELECT 1 FROM entities pe JOIN revisions pr USING(kind,id,revision) WHERE pe.kind='plan' AND pe.athlete_id=e.athlete_id AND pe.id=json_extract(r.payload,'$.plan_id') AND COALESCE(json_extract(pr.payload,'$.active'),1)=1)", (principal.athlete_id, data["date"], sport)).fetchone()[0]
                 require(sport_total <= cap, "Combined sport sessions exceed sport/window availability")
         for when in dates:
             available = self._capacity(settings, when)
             if available is None:
                 continue
             require(available > 0, "Session falls on explicitly unavailable day")
-            total = tx.connection.execute("SELECT COALESCE(SUM(json_extract(r.payload, '$.duration_minutes')),0) FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='session' AND e.athlete_id=? AND json_extract(r.payload, '$.date')=? AND json_extract(r.payload, '$.sport') != 'rest'", (principal.athlete_id, when)).fetchone()[0]
+            total = tx.connection.execute("SELECT COALESCE(SUM(json_extract(r.payload, '$.duration_minutes')),0) FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='session' AND e.athlete_id=? AND json_extract(r.payload, '$.date')=? AND json_extract(r.payload, '$.sport') != 'rest' AND EXISTS(SELECT 1 FROM entities pe JOIN revisions pr USING(kind,id,revision) WHERE pe.kind='plan' AND pe.athlete_id=e.athlete_id AND pe.id=json_extract(r.payload,'$.plan_id') AND COALESCE(json_extract(pr.payload,'$.active'),1)=1)", (principal.athlete_id, when)).fetchone()[0]
             require(total <= available, "Combined sessions exceed daily availability")
 
     def _schedule_warnings(self, tx, principal):
@@ -205,11 +215,11 @@ class CoachService:
             return {"ok": False, "request_id": request_id, "status": code, "error": {"code": code, "message": message, "details": details}, "revisions": {}, "as_of": self.clock(), "warnings": []}
 
     def _authorize(self, operation, principal, payload):
-        if operation not in {"upsert", "submit_proposal", "apply_proposal", "reject_proposal", "preview_import", "commit_import", "request_review"}:
+        if operation not in {"upsert", "submit_proposal", "apply_proposal", "reject_proposal", "preview_import", "commit_import", "request_review", "confirm_outcome", "move_session", "swap_sessions", "save_chart"}:
             raise DomainError("invalid_input", "Unsupported operation in M2")
-        if principal.role == "mcp" and operation not in {"submit_proposal", "upsert"}:
+        if principal.role == "mcp" and operation not in {"submit_proposal", "upsert", "confirm_outcome", "move_session", "swap_sessions", "save_chart"}:
             raise DomainError("forbidden", "MCP requires human application")
-        if principal.role == "mcp" and operation == "upsert" and payload.get("kind") not in {"report", "outcome"}:
+        if principal.role == "mcp" and operation == "upsert" and payload.get("kind") not in {"report", "outcome", "chart"}:
             raise DomainError("forbidden", "MCP cannot edit canonical training settings")
         if principal.role == "scheduler" and operation not in {"submit_proposal", "apply_proposal", "request_review"}:
             raise DomainError("forbidden", "Scheduler cannot edit athlete reports/settings")
@@ -217,6 +227,15 @@ class CoachService:
             raise DomainError("forbidden", "Autonomous policy is disabled")
 
     def _dispatch(self, tx, principal, operation, payload, expected):
+        if operation in {"confirm_outcome", "move_session", "swap_sessions"}:
+            from .training_outcomes import TrainingOutcomes
+            handler = TrainingOutcomes(self, self._training_repo())
+            value = {"confirm_outcome": handler.confirm, "move_session": handler.move, "swap_sessions": handler.swap}[operation](tx, principal, payload, expected)
+            return value, "updated"
+        if operation == "save_chart":
+            fields(payload, {"id", "title", "spec"}, {"id", "title", "spec"})
+            value = self._put(tx, principal, {"kind": "chart", "id": payload["id"], "data": {"title": payload["title"], "spec": payload["spec"]}}, expected)
+            return value, "chart_saved"
         if operation == "upsert":
             value = self._put(tx, principal, payload, expected)
             self._validate_schedule(tx, principal, {payload["id"]} if payload["kind"] == "session" else set())
@@ -231,6 +250,8 @@ class CoachService:
                 fields(item, {"kind", "id", "data"}, {"kind", "id", "data"})
                 text(item["id"], "entity ID", 128)
                 validate(item["kind"], item["data"])
+                if operation == "submit_proposal":
+                    require(item["kind"] not in {"report", "outcome"}, "Athlete facts use explicit report/confirmation commands, not coaching proposals")
                 if principal.role == "scheduler" and item["kind"] not in {"plan", "session"}:
                     raise DomainError("forbidden", "Scheduler candidates can only change plans/sessions")
                 keys.append(f"{item['kind']}:{item['id']}")
@@ -287,10 +308,14 @@ class CoachService:
         data = row["payload"]
         return data.get("account_scope") not in {None, "", "legacy-unbound"} and approved_activity_source(data.get("source")) and all(data.get(name) is None or approved_activity_source(data[name]) for name in ("metrics_source", "stream_source"))
 
-    def query(self, operation, principal, *, kind=None, entity_id=None, limit=100, cursor=None, identity=None, components=None, job_id=None, account_scope=None):
+    def query(self, operation, principal, *, kind=None, entity_id=None, limit=100, cursor=None, identity=None, components=None, job_id=None, account_scope=None, session_id=None, plan_id=None, spec=None, from_date=None, through_date=None, chart_id=None, history_cursor=None, report_id=None):
         require(isinstance(principal, Principal), "Trusted principal required")
         if principal.installation_id != self.database.installation_id:
             raise DomainError("forbidden", "Wrong installation")
+        if operation in {"session_review", "list_session_reviews", "training_comparison", "evaluate_chart", "list_charts", "training_reconciliation", "report_history"}:
+            from .training_queries import TrainingQueries
+            return TrainingQueries(self, self._training_repo()).run(operation, principal, session_id=session_id or entity_id, plan_id=plan_id, spec=spec, from_date=from_date, through_date=through_date, chart_id=chart_id, history_cursor=history_cursor, report_id=report_id, limit=limit, cursor=cursor)
+        require(all(value is None for value in (session_id, plan_id, spec, from_date, through_date, chart_id, history_cursor, report_id)), "Training parameters require an explicit training query")
         if operation in {"coaching_readiness", "coaching_health", "coaching_job", "coaching_snapshot"}:
             require(kind is None and cursor is None and identity is None and components is None and account_scope is None, "Unexpected coaching query parameters")
             return self._coaching_query(operation, principal, job_id=job_id or entity_id)
@@ -372,6 +397,12 @@ class CoachService:
                 result["blockers"].append("coaching_policy_required")
             else:
                 raise
+        issue_page = self._training_repo().reconciliation_issue_page(tx, principal.athlete_id, limit=20)
+        if issue_page["total"]:
+            result["ai_ready"] = False
+            result["requires_reconciliation"] = True
+            result["blockers"].append("training_history_reconciliation_required")
+            result["training_reconciliation_issues"] = issue_page
         return result
 
     def _request_review(self, envelope, principal):
@@ -405,7 +436,11 @@ class CoachService:
             return tx.command(scope, envelope["request_id"], envelope, action)
 
     def _provider_guard(self, tx, principal, changes, snapshot):
+        from .evidence import require_current_training_policy
+        require_current_training_policy(snapshot)
         self._check(tx, principal, snapshot["dependencies"])
+        if self._training_repo().has_reconciliation_issues(tx, principal.athlete_id):
+            raise DomainError("not_ready", "Training outcome/report history requires explicit reconciliation before provider Apply")
         today = self._today(tx, principal)
         for item in changes:
             require(item["kind"] in {"plan", "session"}, "Provider changes may only affect plan/session intent")
@@ -427,8 +462,8 @@ class CoachService:
                 require(item["data"]["date"] >= today, "Provider cannot add or rewrite past intent")
                 if existing:
                     require(existing["payload"]["date"] >= today and existing["payload"]["plan_id"] == item["data"]["plan_id"], "Provider cannot move historical intent or change plan membership")
-                    confirmed = tx.connection.execute("SELECT 1 FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='outcome' AND e.athlete_id=? AND json_extract(r.payload,'$.session_id')=? AND json_extract(r.payload,'$.completion')!='unconfirmed' LIMIT 1", (principal.athlete_id, item["id"])).fetchone()
-                    require(confirmed is None, "Confirmed intent requires the explicit correction workflow")
+                    confirmed = self._training_repo().effective(tx, principal.athlete_id, item["id"])
+                    require(confirmed is None or confirmed["completion"] == "unconfirmed", "Confirmed intent requires the explicit correction workflow")
 
     def receive_review(self, principal, attempt_id, review_payload, *, validator_version=None):
         from .coaching_contracts import ModePolicy, normalize_review, VALIDATOR_VERSION
@@ -488,15 +523,17 @@ class CoachService:
                 value = repository.get_snapshot(tx, principal.athlete_id, job["snapshot_id"])
             elif operation == "coaching_health":
                 latest = repository.latest_review(tx, principal.athlete_id)
-                eligible = None
+                eligible, policy_current = None, None
                 if latest:
                     attempt = repository.get_attempt(tx, principal.athlete_id, latest["attempt_id"])
                     job = repository.get_job(tx, principal.athlete_id, attempt["job_id"])
                     snapshot = repository.get_snapshot(tx, principal.athlete_id, job["snapshot_id"])
+                    from .evidence import compiler_policy_eligible
+                    policy_current = compiler_policy_eligible(snapshot)
                     try:
                         applied = tx.connection.execute("SELECT revisions FROM coaching_applications WHERE attempt_id=? AND athlete_id=? AND outcome='applied' ORDER BY rowid DESC LIMIT 1", (attempt["attempt_id"], principal.athlete_id)).fetchone()
                         self._check(tx, principal, json.loads(applied["revisions"]) if applied else snapshot["dependencies"])
-                        eligible = snapshot["local_date"] == self._today(tx, principal)
+                        eligible = policy_current and snapshot["local_date"] == self._today(tx, principal)
                     except DomainError:
                         eligible = False
                 try:
@@ -505,7 +542,7 @@ class CoachService:
                     if getattr(exc, "code", None) != "not_ready":
                         raise
                     budget = {"configured": False, "daily_limit": None, "run_limit": None, "used": None, "reason": "coaching_policy_required"}
-                value = {"last_successful_review": latest, "current_dependencies_match": eligible, "budget": budget, "readiness": readiness}
+                value = {"last_successful_review": latest, "current_dependencies_match": eligible, "current_compiler_policy": policy_current, "eligibility_reason": "stale_compiler_policy" if policy_current is False else "current" if eligible else "stale_material_or_date" if latest else "no_review", "budget": budget, "readiness": readiness}
             else:
                 raise DomainError("invalid_input", "Unsupported coaching query")
             return self._bounded({"ok": True, "status": "read", "value": value, "revisions": self._vector(tx, principal), "as_of": self.clock(), "warnings": [], "readiness": readiness})
@@ -515,3 +552,8 @@ class CoachService:
         metadata = proposal["payload"].get("provider_review")
         if metadata:
             self._coaching_repo().finish_application(tx, metadata["attempt_id"], proposal_id=proposal["id"], outcome=outcome, applied_revisions=self._vector(tx, principal), athlete_id=principal.athlete_id, now=self._coaching_now())
+
+
+    def _training_repo(self):
+        from .storage.training_repository import TrainingRepository
+        return TrainingRepository(self.database)

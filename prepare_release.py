@@ -17,6 +17,9 @@ SOURCE_FILES += ["multisport_coach/ingestion_contracts.py", "multisport_coach/de
 # Explicit M4 source allowlist; private evidence and response data are not packaged.
 SOURCE_FILES += ["multisport_coach/profile_contracts.py", "multisport_coach/coaching_contracts.py", "multisport_coach/evidence.py", "multisport_coach/coaching_provider.py", "multisport_coach/coaching_service.py", "multisport_coach/storage/schema_v3.py", "multisport_coach/storage/coaching_repository.py", "multisport_coach/storage/coaching_records.py"]
 
+# Explicit M5 source allowlist; history remains private canonical data.
+SOURCE_FILES += ["multisport_coach/training_contracts.py", "multisport_coach/training_outcomes.py", "multisport_coach/training_queries.py", "multisport_coach/training_metrics.py", "multisport_coach/storage/schema_v4.py", "multisport_coach/storage/training_repository.py", "multisport_coach/storage/training_claims.py"]
+
 def build_release(source,output,create_archive=True):
     source=Path(source).resolve();output=Path(output).resolve()
     if output==source or source in output.parents and output.relative_to(source).parts[0] not in {"release","dist"}:

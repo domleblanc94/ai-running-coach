@@ -1,11 +1,24 @@
 """Deterministic bounded compilation of one canonical saved-data read snapshot."""
 from copy import deepcopy
+import json
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from .domain import DomainError, require, text
 from .profile_contracts import workspace_readiness
 from .coaching_contracts import (ModePolicy, canonical, seal_snapshot, validate_snapshot, COMPILER_VERSION, PROMPT_VERSION, REVIEW_SCHEMA_VERSION, VALIDATOR_VERSION, POLICY_VERSION, SYSTEM_INSTRUCTION, REVIEW_JSON_SCHEMA)
+
+
+TRAINING_COMPILER_VERSION = "evidence-2-training-priority"
+
+
+def compiler_policy_eligible(snapshot):
+    return snapshot.get("versions", {}).get("compiler") == TRAINING_COMPILER_VERSION and snapshot.get("selection", {}).get("policy_version") == TRAINING_COMPILER_VERSION
+
+
+def require_current_training_policy(snapshot):
+    if not compiler_policy_eligible(snapshot):
+        raise DomainError("stale_revision", "Captured coaching policy is obsolete; refresh evidence and request a new review", {"reason": "stale_compiler_policy", "required": TRAINING_COMPILER_VERSION})
 
 
 class EvidenceCompiler:
@@ -38,6 +51,9 @@ class EvidenceCompiler:
             readiness = workspace_readiness(tx, principal.athlete_id, provider_configured=bool(provider_identity))
             if not readiness["ai_ready"]:
                 raise DomainError("not_ready", "Workspace facts require explicit setup/reconciliation", readiness)
+            training = self.service._training_repo()
+            if training.has_reconciliation_issues(tx, principal.athlete_id):
+                raise DomainError("not_ready", "Training history requires explicit reconciliation", {"training_reconciliation": training.reconciliation_issue_page(tx, principal.athlete_id, limit=20)})
             profiles = self._bounded_rows(tx, principal.athlete_id, "profile", 1)
             profile = profiles[0]
             zone = profile["payload"]["timezone"]
@@ -61,14 +77,9 @@ class EvidenceCompiler:
             # Common compact intent is mode-independent; detailed prescriptions are optional.
             mandatory["sessions"] = [dict(row, payload={key: value for key, value in row["payload"].items() if key in {"plan_id", "sport", "date", "duration_minutes", "distance_m", "event_id"}}) for row in intent if row["payload"]["date"] <= (today + timedelta(days=7)).isoformat()]
             mandatory["future_intent_summary"] = [dict(row) for row in tx.connection.execute("SELECT json_extract(r.payload,'$.sport') AS sport,COUNT(*) AS session_count,MIN(json_extract(r.payload,'$.date')) AS first_date,MAX(json_extract(r.payload,'$.date')) AS last_date,SUM(json_extract(r.payload,'$.duration_minutes')) AS known_duration_minutes,SUM(CASE WHEN json_extract(r.payload,'$.duration_minutes') IS NULL THEN 1 ELSE 0 END) AS unknown_duration_count FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='session' AND e.athlete_id=? AND json_extract(r.payload,'$.plan_id')=? AND json_extract(r.payload,'$.date')>=? GROUP BY sport ORDER BY sport", (principal.athlete_id, plan_id, today.isoformat()))]
-            reports = [tx.get("report", row[0]) for row in tx.connection.execute("SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='report' AND e.athlete_id=? AND (json_extract(r.payload,'$.date')>=? OR json_extract(r.payload,'$.status')='active') AND NOT EXISTS(SELECT 1 FROM entities e2 JOIN revisions r2 USING(kind,id,revision) WHERE e2.kind='report' AND e2.athlete_id=e.athlete_id AND json_extract(r2.payload,'$.supersedes_id')=e.id) ORDER BY json_extract(r.payload,'$.date'),e.id LIMIT 101", (principal.athlete_id, since))]
-            require(len(reports) <= 100, "Mandatory reports exceed bounded review scope")
-            for report in reports:
-                age = (today - datetime.fromisoformat(report["payload"]["date"]).date()).days
-                report["freshness"] = {"age_days": age, "current_report": 0 <= age <= 6, "historical_report_is_not_permanent_constraint": age > 6 and report["payload"].get("status") != "active", "explicit_active_until_resolution": report["payload"].get("status") == "active"}
-            mandatory["reports"] = reports
-            mandatory["outcomes"] = [tx.get("outcome", row[0]) for row in tx.connection.execute("SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) JOIN entities se ON se.kind='session' AND se.id=json_extract(r.payload,'$.session_id') AND se.athlete_id=e.athlete_id JOIN revisions sr ON sr.kind=se.kind AND sr.id=se.id AND sr.revision=se.revision WHERE e.kind='outcome' AND e.athlete_id=? AND json_extract(sr.payload,'$.plan_id')=? AND json_extract(sr.payload,'$.date')>=? ORDER BY e.id LIMIT 101", (principal.athlete_id, plan_id, since))]
-            require(len(mandatory["outcomes"]) <= 100, "Relevant confirmed outcomes exceed bounded review scope")
+            reports, older_reports, outcomes, next_session, prescriptions = self._training_facts(tx, principal, training, intent, plan_id, today, policy)
+            mandatory["reports"], mandatory["outcomes"] = reports, outcomes
+            mandatory["next_session_intent"] = next_session
             dependencies = self.service._vector(tx, principal)
             def references(value):
                 if isinstance(value, dict):
@@ -81,6 +92,8 @@ class EvidenceCompiler:
                     for child in value:
                         references(child)
             references(mandatory)
+            references(prescriptions)
+            references(older_reports)
             recent = (today - timedelta(days=policy.review_days)).isoformat()
             source_ok = "(json_extract(r.payload,'$.source')='garmin_personal' OR json_extract(r.payload,'$.source') GLOB 'local:*') AND json_extract(r.payload,'$.account_scope') IS NOT NULL AND json_extract(r.payload,'$.account_scope') NOT IN ('','legacy-unbound')"
             for field in ("metrics_source", "stream_source"):
@@ -119,16 +132,9 @@ class EvidenceCompiler:
                 details.append({"activity_id": activity["id"], "detail_set_id": saved["detail_set_id"], "detail_revision": saved["revision"], "current_detail_revision": material["revision"], "activity_observation_revision": saved["activity_observation_revision"], "components": saved["components"], "zone_snapshots": saved["zone_snapshots"], "zone_durations": saved["zone_durations"], "relationships": saved["relationships"], "metadata": saved["metadata"], **self._stratified(repository, tx, principal.athlete_id, saved)})
             references(activities)
             week_start = (today - timedelta(days=today.weekday(), weeks=11)).isoformat()
-            weekly_where = f"e.kind='activity' AND e.athlete_id=? AND {date_expr}>=? AND {date_expr}<=? AND {source_ok}"
-            metrics = {"distance_m": "json_extract(r.payload,'$.distance_m')", "elapsed_seconds": "COALESCE(json_extract(r.payload,'$.elapsed_duration_seconds'),json_extract(r.payload,'$.elapsed_time_s'),json_extract(r.payload,'$.duration_seconds'))", "timer_seconds": "COALESCE(json_extract(r.payload,'$.timer_duration_seconds'),json_extract(r.payload,'$.timer_duration_s'))", "moving_seconds": "COALESCE(json_extract(r.payload,'$.moving_duration_seconds'),json_extract(r.payload,'$.moving_time_s'))", "ascent_m": "json_extract(r.payload,'$.elevation_gain_m')", "provider_load": "json_extract(r.payload,'$.training_load')"}
-            metrics["max_distance_m"] = metrics["distance_m"]
-            metrics["max_elapsed_seconds"] = metrics["elapsed_seconds"]
-            expressions = ','.join(f"{'MAX' if name.startswith('max_') else 'SUM'}({expression}) AS {name},SUM(CASE WHEN {expression} IS NOT NULL THEN 1 ELSE 0 END) AS {name}_known" for name, expression in metrics.items())
-            weekly = []
-            sport_expr = "CASE WHEN json_extract(r.payload,'$.sport') IN ('running','cycling','swimming','triathlon','strength') THEN json_extract(r.payload,'$.sport') ELSE 'other' END"
-            for row in tx.connection.execute(f"SELECT date({date_expr},'weekday 0','-6 days') AS week_start,{sport_expr} AS sport,COUNT(*) AS activity_count,{expressions} FROM entities e JOIN revisions r USING(kind,id,revision) WHERE {weekly_where} GROUP BY week_start,sport ORDER BY week_start,sport", (principal.athlete_id, week_start, today.isoformat())):
-                weekly.append({"week_start": row["week_start"], "sport": row["sport"], "activity_count": row["activity_count"], "metrics": {name: {"value": row[name], "known_count": row[name + "_known"], "unknown_count": row["activity_count"] - row[name + "_known"], "unit": "metres" if name.endswith("_m") else "seconds" if name.endswith("seconds") else "provider load; scale not established"} for name in metrics}})
-            snapshot = {"schema_version": 1, "installation_id": principal.installation_id, "athlete_id": principal.athlete_id, "as_of": captured, "local_date": today.isoformat(), "timezone": zone, "mode": selected_mode, "versions": {"compiler": COMPILER_VERSION, "prompt": PROMPT_VERSION, "review_schema": REVIEW_SCHEMA_VERSION, "validator": VALIDATOR_VERSION, "model_policy": POLICY_VERSION}, "provider_identity": deepcopy(provider_identity), "question": question, "dependencies": dependencies, "mandatory": mandatory, "optional": {"weekly_summaries": weekly, "activities": activities, "details": details, "session_prescriptions": [row for row in intent if row["payload"]["date"] <= (today + timedelta(days=policy.planning_days)).isoformat()]}, "selection": {"eligible_recent_activities": eligible, "selected_activities": len(activities), "omitted_activities": max(0, eligible - len(activities)), "selected_details": len(details), "omitted_detail_pages": 0, "planning_days": policy.planning_days, "review_days": policy.review_days}, "coverage": {"activity_window_start": recent, "activity_window_end": today.isoformat(), "source_policy": "approved acquisition and bound account only", "detail_pages_bounded": True, "outcomes": "Explicit confirmation events; no inferred completion", "archived_plan_count": tx.count("plan", principal.athlete_id) - len(active), "historical_outcomes_not_selected": tx.count("outcome", principal.athlete_id) - len(mandatory["outcomes"]), "date_basis": "Athlete timezone when timestamp offset is known; saved source calendar date otherwise", "interactive_additional_evidence_loop": "unsupported; return insufficient_evidence with uncertainties", "detailed_session_horizon_days": policy.planning_days, "weekly_summary": "12 calendar weeks including current partial week; per-sport SQL sums and independent distance/elapsed maxima (not necessarily one activity). Weeks without records are unknown coverage, not confirmed zero training"}, "uncertainties": ["Absent subjective/physiological values are unknown, never zero or a diagnosis", "Activity recorded HR bounds, source-at-sync settings and configured coach zones are separate", "Timer state is not physical movement", "Only explicitly saved confirmed outcome events establish completion"], "budget": policy.to_dict()}
+            from .training_metrics import TrainingMetrics
+            weekly = TrainingMetrics(self.service.database, training).weekly_context(tx, principal, week_start, today.isoformat())
+            snapshot = {"schema_version": 1, "installation_id": principal.installation_id, "athlete_id": principal.athlete_id, "as_of": captured, "local_date": today.isoformat(), "timezone": zone, "mode": selected_mode, "versions": {"compiler": TRAINING_COMPILER_VERSION, "prompt": PROMPT_VERSION, "review_schema": REVIEW_SCHEMA_VERSION, "validator": VALIDATOR_VERSION, "model_policy": POLICY_VERSION}, "provider_identity": deepcopy(provider_identity), "question": question, "dependencies": dependencies, "mandatory": mandatory, "optional": {"weekly_summaries": weekly, "activities": activities, "details": details, "session_prescriptions": prescriptions, "report_history": older_reports}, "selection": {"policy_version": TRAINING_COMPILER_VERSION, "mandatory_current_reports": len(reports), "mandatory_effective_outcomes": len(outcomes), "candidate_session_prescriptions": len(prescriptions), "selected_session_prescriptions": len(prescriptions), "omitted_session_prescriptions": 0, "candidate_report_history": len(older_reports), "selected_report_history": len(older_reports), "omitted_report_history": 0, "eligible_recent_activities": eligible, "selected_activities": len(activities), "omitted_activities": max(0, eligible - len(activities)), "selected_details": len(details), "omitted_detail_pages": 0, "planning_days": policy.planning_days, "review_days": policy.review_days}, "coverage": {"activity_window_start": recent, "activity_window_end": today.isoformat(), "source_policy": "approved acquisition and bound account only", "detail_pages_bounded": True, "outcomes": "Explicit confirmation events; no inferred completion", "archived_plan_count": tx.count("plan", principal.athlete_id) - len(active), "historical_outcomes_not_selected": tx.count("outcome", principal.athlete_id) - len(mandatory["outcomes"]), "date_basis": "Athlete timezone when timestamp offset is known; saved source calendar date otherwise", "interactive_additional_evidence_loop": "unsupported; return insufficient_evidence with uncertainties", "detailed_session_horizon_days": policy.planning_days, "weekly_summary": "12 calendar weeks including current partial week; relationship-aware overall_workout and sport views are separate, never additive scopes; independent distance/elapsed maxima need not describe one activity. Weeks without records are unknown coverage, not confirmed zero training"}, "uncertainties": ["Absent subjective/physiological values are unknown, never zero or a diagnosis", "Activity recorded HR bounds, source-at-sync settings and configured coach zones are separate", "Timer state is not physical movement", "Only explicitly saved confirmed outcome events establish completion"], "budget": policy.to_dict()}
             while True:
                 body = self.prompt(snapshot)
                 overhead = SYSTEM_INSTRUCTION + canonical(REVIEW_JSON_SCHEMA)
@@ -138,23 +144,32 @@ class EvidenceCompiler:
                 if chars <= policy.max_input_chars and size <= policy.max_request_bytes and estimate <= policy.max_input_tokens:
                     snapshot["budget"].update(input_chars=chars, input_bytes=size, estimated_input_tokens=estimate)
                     break
-                if snapshot["optional"]["details"]:
+                prescriptions = snapshot["optional"]["session_prescriptions"]
+                past = [index for index, row in enumerate(prescriptions) if row["payload"]["date"] < today.isoformat()]
+                if past:
+                    prescriptions.pop(past[-1])
+                    snapshot["selection"]["omitted_session_prescriptions"] += 1
+                elif snapshot["optional"]["report_history"]:
+                    snapshot["optional"]["report_history"].pop()
+                    snapshot["selection"]["omitted_report_history"] += 1
+                elif snapshot["optional"]["details"]:
                     snapshot["optional"]["details"].pop()
                     snapshot["selection"]["omitted_detail_pages"] += 1
-                elif snapshot["optional"]["session_prescriptions"]:
-                    snapshot["optional"]["session_prescriptions"].pop()
-                    snapshot["selection"]["omitted_session_prescriptions"] = snapshot["selection"].get("omitted_session_prescriptions", 0) + 1
                 elif snapshot["optional"]["activities"]:
                     snapshot["optional"]["activities"].pop()
                     snapshot["selection"]["omitted_activities"] += 1
                 elif snapshot["optional"]["weekly_summaries"]:
                     snapshot["optional"]["weekly_summaries"].pop(0)
                     snapshot["selection"]["omitted_weekly_rows"] = snapshot["selection"].get("omitted_weekly_rows", 0) + 1
+                elif prescriptions:
+                    prescriptions.pop()
+                    snapshot["selection"]["omitted_session_prescriptions"] += 1
                 else:
-                    raise DomainError("not_ready", "Mandatory coaching facts exceed configured input bounds; no dispatch admitted")
+                    raise DomainError("not_ready", "Mandatory current intent/reports/constraints exceed configured input bounds; no dispatch admitted")
+                snapshot["selection"]["selected_session_prescriptions"] = len(prescriptions)
+                snapshot["selection"]["selected_report_history"] = len(snapshot["optional"]["report_history"])
                 snapshot["selection"]["selected_activities"] = len(snapshot["optional"]["activities"])
                 snapshot["selection"]["selected_details"] = len(snapshot["optional"]["details"])
-            references(snapshot["optional"]["session_prescriptions"])
             return validate_snapshot(seal_snapshot(snapshot))
 
 
@@ -172,3 +187,63 @@ class EvidenceCompiler:
             selections[component] = {"method": "ordinal-start-middle-end-1", "total": total, "selected": len(rows), "omitted": total - len(rows), "source_coverage": saved["components"][component]["availability"], "covers_first_and_last_observation": bool(rows) and 0 in rows and total - 1 in rows}
         result["selection"] = selections
         return result
+
+
+    def _training_facts(self, tx, principal, training, intent, plan_id, today, policy):
+        since = (today - timedelta(days=30)).isoformat()
+        events = [training.effective(tx, principal.athlete_id, row[0]) for row in tx.connection.execute("SELECT h.session_id FROM training_outcome_heads h JOIN training_outcome_events oe ON oe.event_id=h.event_id JOIN entities se ON se.kind='session' AND se.id=h.session_id AND se.athlete_id=h.athlete_id JOIN revisions sr ON sr.kind=se.kind AND sr.id=se.id AND sr.revision=se.revision WHERE h.athlete_id=? AND json_extract(sr.payload,'$.plan_id')=? AND ((json_extract(sr.payload,'$.date') BETWEEN ? AND ?) OR json_extract(oe.payload,'$.experienced_date') BETWEEN ? AND ?) ORDER BY h.session_id LIMIT 101", (principal.athlete_id, plan_id, (today-timedelta(days=14)).isoformat(), (today+timedelta(days=7)).isoformat(), (today-timedelta(days=14)).isoformat(), today.isoformat()))]
+        require(len(events) <= 100, "Current effective outcomes exceed bounded scope")
+        report_ids = {report_id for event in events for report_id in event.get("report_ids", [])}
+        require(len(report_ids) <= 100, "Confirmed report references exceed bounded scope")
+        resolved_reports = {report_id: training.effective_report(tx, principal.athlete_id, report_id) for report_id in report_ids}
+        linked_reports = {report["id"]: report for event in events for report_id in event.get("report_ids", []) if (report := resolved_reports[report_id]) is not None and report_applies_to(report["payload"], event["session_id"], [link["activity_id"] for link in event.get("links", [])])}
+        rows = [tx.get("report", row[0]) for row in tx.connection.execute("SELECT h.report_id FROM training_report_heads h JOIN training_report_events re ON re.report_id=h.report_id WHERE h.athlete_id=? AND (json_extract(re.payload,'$.date')>=? OR json_extract(re.payload,'$.status')='active') ORDER BY json_extract(re.payload,'$.date') DESC,h.report_id LIMIT 201", (principal.athlete_id,since))]
+        require(len(rows) <= 200, "Current report scope exceeds bounded compilation")
+        report_map = {row["id"]: row for row in rows}
+        report_map.update(linked_reports)
+        reports, older = [], []
+        for report in report_map.values():
+            age = (today-date.fromisoformat(report["payload"]["date"])).days
+            active = report["payload"].get("status") == "active"
+            report["freshness"] = {"age_days":age,"current_report":0<=age<=6,"historical_report_is_not_permanent_constraint":age>6 and not active,"explicit_active_until_resolution":active}
+            (reports if active or 0<=age<=6 or report["id"] in linked_reports else older).append(report)
+        for values in (reports,older):
+            values.sort(key=lambda row:(row["payload"]["date"],row["id"]),reverse=True)
+        require(len(reports)<=100,"Mandatory current/safety reports exceed bounded scope")
+        from .training_metrics import TrainingMetrics
+        from .training_queries import TrainingQueries
+        metrics = TrainingMetrics(self.service.database, training)
+        queries = TrainingQueries(self.service, training)
+        outcomes=[]
+        for event in events:
+            links,excluded=[],0
+            for link in event.get("links",[]):
+                activity=tx.get("activity",link["activity_id"])
+                revision=link.get("activity_revision")
+                observation=tx.connection.execute("SELECT payload FROM revisions WHERE kind='activity' AND id=? AND revision=?",(link["activity_id"],revision)).fetchone() if revision is not None else None
+                if activity is None or observation is None or not self.service._trusted_activity(activity) or not self.service._trusted_activity({"payload":json.loads(observation["payload"])}):
+                    excluded+=1
+                else:
+                    links.append(deepcopy(link))
+            compact={name:deepcopy(event.get(name)) for name in ("session_id","completion","disposition","experienced_date","actual_sport","head_revision","recorded_at","report_ids")}
+            observations, _ = queries._observations(tx, principal, dict(event, links=links), {"payload": (event.get("confirmation_intent") or event["intent_at_event"])["payload"]})
+            actual = []
+            for observed in observations:
+                link = observed["link"]
+                measured = metrics.confirmed_link_context(tx, principal, dict(link, session_id=event["session_id"]))
+                measured.update({key: deepcopy(observed.get(key)) for key in ("recorded_local_date", "outside_candidate_window", "observation_scope", "measurement_scope", "session_effort", "current_activity_revision", "observation_changed_since_confirmation")})
+                actual.append(measured)
+            compact["confirmed_actual"] = actual
+            compact["confirmed_actual_coverage"] = "Pinned recorded observations only; no linked measurement means unknown, never planned quantity"
+            compact.update(links=links,excluded_linked_source_count=excluded,effective_report_ids=[resolved_reports[value]["id"] for value in event.get("report_ids",[]) if resolved_reports[value] is not None and report_applies_to(resolved_reports[value]["payload"], event["session_id"], [link["activity_id"] for link in event.get("links", [])])])
+            confirmation=event.get("confirmation_intent")
+            compact["confirmation_intent"]={"session_id":confirmation["session_id"],"revision":confirmation["revision"],"content_hash":confirmation["content_hash"],"payload":{name:value for name,value in confirmation["payload"].items() if name in {"sport","date","duration_minutes","distance_m","plan_id","workout_type","amount","target","instructions","workout"}}} if confirmation else None
+            compact["confirmation_intent_basis"] = "Immutable performed-target reference; never reconstructed from current intent" if confirmation else "unknown_historical_target"
+            outcomes.append({"kind":"outcome","id":event["id"],"revision":event["canonical_revision"],"athlete_id":principal.athlete_id,"payload":compact})
+        future=[row for row in intent if row["payload"]["date"]>=today.isoformat() and (training.effective(tx,principal.athlete_id,row["id"]) or {}).get("completion","unconfirmed")=="unconfirmed"]
+        future.sort(key=lambda row:(row["payload"]["date"],row["id"]))
+        next_session=future[0] if future else None
+        upcoming=[row for row in intent if today.isoformat()<=row["payload"]["date"]<=(today+timedelta(days=policy.planning_days)).isoformat() and (next_session is None or row["id"]!=next_session["id"])]
+        upcoming.sort(key=lambda row:(row["payload"]["date"],row["id"]))
+        past=sorted([row for row in intent if row["payload"]["date"]<today.isoformat()],key=lambda row:(row["payload"]["date"],row["id"]),reverse=True)
+        return reports,older,outcomes,next_session,upcoming+past

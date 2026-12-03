@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from workout_schema import validate_workout
 
 API_VERSION = 1
-KINDS = {"profile", "availability", "goal", "event", "plan", "session", "report", "outcome"}
+KINDS = {"profile", "availability", "goal", "event", "plan", "session", "report", "outcome", "chart"}
 SPORTS = {"running", "cycling", "swimming", "strength", "triathlon", "other"}
 
 
@@ -69,6 +69,11 @@ def ids(value):
 def validate(kind, data):
     """Return normalized JSON-shaped entity; reject unsupported fields and NaN."""
     require(kind in KINDS, "Unsupported aggregate kind")
+    if kind == "chart":
+        from .training_contracts import normalize_chart_spec
+        fields(data, {"title", "spec"}, {"title", "spec"})
+        text(data["title"], "saved chart title", 256)
+        return {"title": data["title"], "spec": normalize_chart_spec(data["spec"])}
     if kind in {"profile", "availability", "report"}:
         from .profile_contracts import validate_profile, validate_availability, validate_report
         return {"profile": validate_profile, "availability": validate_availability, "report": validate_report}[kind](data)
