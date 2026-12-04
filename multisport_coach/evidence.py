@@ -9,7 +9,7 @@ from .profile_contracts import workspace_readiness
 from .coaching_contracts import (ModePolicy, canonical, seal_snapshot, validate_snapshot, COMPILER_VERSION, PROMPT_VERSION, REVIEW_SCHEMA_VERSION, VALIDATOR_VERSION, POLICY_VERSION, SYSTEM_INSTRUCTION, REVIEW_JSON_SCHEMA)
 
 
-TRAINING_COMPILER_VERSION = "evidence-2-training-priority"
+TRAINING_COMPILER_VERSION = "evidence-3-integrated-race"
 
 
 def compiler_policy_eligible(snapshot):
@@ -40,7 +40,7 @@ class EvidenceCompiler:
             raise DomainError("not_ready", "Mandatory facts exceed bounded review scope; reconcile/scope explicitly", {"kind": kind})
         return rows
 
-    def compile(self, principal, question, *, provider_identity, mode=None, policy=None, as_of=None):
+    def compile(self, principal, question, *, provider_identity, mode=None, policy=None, as_of=None, event_id=None):
         text(question, "question", 4000)
         question = " ".join(question.split())
         require(principal.installation_id == self.service.database.installation_id, "Wrong installation")
@@ -63,6 +63,12 @@ class EvidenceCompiler:
             require(policy.mode == selected_mode, "Trusted policy mode differs from selected mode")
             policy = replace(policy, estimator_version=self.estimator_version)
             mandatory = {"profile": deepcopy(profile), "availability": self._bounded_rows(tx, principal.athlete_id, "availability", 1), "goals": self._bounded_rows(tx, principal.athlete_id, "goal", 100), "events": self._bounded_rows(tx, principal.athlete_id, "event", 100), "plans": [tx.get("plan", row[0]) for row in tx.connection.execute("SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='plan' AND e.athlete_id=? AND COALESCE(json_extract(r.payload,'$.active'),1)=1 ORDER BY e.id LIMIT 2", (principal.athlete_id,))]}
+            if event_id is not None:
+                event = self.service._owned(tx, principal, "event", event_id)
+                require(event["payload"]["sport"] == "running", "Race review supports running/trail events only")
+                course = self.service._race_repo().selected_course(tx, principal.athlete_id, event_id, include_route=False)
+                strategies = self._bounded_rows(tx, principal.athlete_id, "strategy", 100)
+                mandatory["race"] = {"event": event, "course": course, "strategies": [row for row in strategies if row["payload"].get("event_id") == event_id], "perspective": "retrospective_recovery" if event["payload"]["date"] < today.isoformat() else "preparation_execution", "outcome_targets": event["payload"].get("outcome_targets", {"A": None, "B": None, "C": None}), "blank_targets_mean": "finish"}
             mandatory["profile"]["payload"].pop("mode", None)
             reconciliation = mandatory["profile"]["payload"].get("reconciliation", {})
             reconciliation.pop("original_fields", None)

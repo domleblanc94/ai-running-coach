@@ -40,6 +40,24 @@ class StandaloneAdapter:
     def evaluate_chart(self, chart_id):
         return self.query("evaluate_chart", chart_id=chart_id)
 
+    def upload_course(self, data):
+        return self.service.upload_course(self.principal, data)
+
+    def import_course(self, envelope):
+        return self.command("import_course", envelope)
+
+    def request_elevation(self, envelope):
+        return self.command("request_elevation", envelope)
+
+    def race_workspace(self, event_id):
+        return self.query("race_workspace", event_id=event_id)
+
+    def course_profile(self, course_version_id, **selection):
+        return self.query("course_profile", course_version_id=course_version_id, **selection)
+
+    def export_course(self, course_version_id, **selection):
+        return self.service.export_course(self.principal, course_version_id, **selection)
+
     def request_review(self, envelope):
         return self.command("request_review", envelope)
 

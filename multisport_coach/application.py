@@ -1,5 +1,5 @@
 """One transactional command/query facade for isolated M2 host contract adapters."""
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 import json
 from source_policy import approved_activity_source
 from .projections import enqueue_canonical_export
@@ -74,13 +74,28 @@ class CoachService:
             raise DomainError("stale_revision", "State changed; refresh before resubmitting", {"current_revisions": changed})
 
     def _reference_validation(self, tx, principal, kind, data):
-        refs = {"event_id": "event", "course_id": "course", "plan_id": "plan", "session_id": "session", "activity_id": "activity"}
+        refs = {"event_id": "event", "course_id": "course", "plan_id": "plan", "session_id": "session", "activity_id": "activity", "goal_id": "goal"}
         for name, target in refs.items():
             if data.get(name):
                 self._owned(tx, principal, target, data[name])
         for name, target in (("goal_ids", "goal"), ("activity_ids", "activity"), ("report_ids", "report")):
             for entity_id in data.get(name, []):
                 self._owned(tx, principal, target, entity_id)
+        if kind == "strategy":
+            from .race_contracts import normalize_strategy
+            version = self._race_repo().get_course_version(tx, principal.athlete_id, data["course_version_id"], include_route=False)
+            require(version["event_id"] == data["event_id"], "Strategy/course event differs")
+            selected = self._race_repo().selected_course(tx, principal.athlete_id, data["event_id"])
+            require(selected is not None and selected["version_id"] == data["course_version_id"], "Strategy must reference selected course version")
+            plan = self._owned(tx, principal, "plan", data["plan_id"])
+            require(plan["payload"].get("active", True), "Race strategy requires the active plan")
+            require(any(self._owned(tx, principal, "goal", gid)["payload"].get("event_id") == data["event_id"] for gid in plan["payload"]["goal_ids"]), "Race strategy must share an event-backed goal in the plan")
+            normalize_strategy(data, summary=version["summary"], timed_evidence=True)
+        if kind == "session" and data.get("purpose"):
+            require(data.get("event_id") and data.get("goal_id"), "Race preparation requires explicit event and goal association")
+            goal = self._owned(tx, principal, "goal", data["goal_id"])
+            plan = self._owned(tx, principal, "plan", data["plan_id"])
+            require(goal["payload"].get("event_id") == data["event_id"] and data["goal_id"] in plan["payload"]["goal_ids"], "Race preparation must share the plan event-backed goal")
         if kind == "plan":
             self._check(tx, principal, data["dependencies"])
             current = self._vector(tx, principal)
@@ -99,6 +114,18 @@ class CoachService:
         existing = tx.get(kind, entity_id)
         if existing is not None:
             self._owned(tx, principal, kind, entity_id)
+        if kind == "plan" and existing:
+            from training_phases import replace_future_phases
+            if "phases" not in data:
+                if "phases" in existing["payload"]:
+                    data["phases"] = existing["payload"]["phases"]
+            else:
+                boundary = self._today(tx, principal)
+                supplied = data["phases"]
+                past = [dict(row, end_date=min(row["end_date"], (date.fromisoformat(boundary) - timedelta(days=1)).isoformat())) for row in supplied if row["start_date"] < boundary]
+                merged = replace_future_phases(existing["payload"].get("phases", []), [row for row in supplied if row["start_date"] >= boundary], boundary)
+                require(not past or past == [row for row in merged if row["start_date"] < boundary], "Historical phase meaning cannot change")
+                data["phases"] = merged
         if kind in {"profile", "availability"}:
             require(not any(row["id"] != entity_id for row in tx.list(kind, principal.athlete_id)), "Only one profile and availability per athlete")
         if kind in {"report", "outcome"}:
@@ -215,7 +242,9 @@ class CoachService:
             return {"ok": False, "request_id": request_id, "status": code, "error": {"code": code, "message": message, "details": details}, "revisions": {}, "as_of": self.clock(), "warnings": []}
 
     def _authorize(self, operation, principal, payload):
-        if operation not in {"upsert", "submit_proposal", "apply_proposal", "reject_proposal", "preview_import", "commit_import", "request_review", "confirm_outcome", "move_session", "swap_sessions", "save_chart"}:
+        if (operation == "upsert" and payload.get("kind") == "strategy") or (operation in {"submit_proposal", "preview_import"} and any(isinstance(item, dict) and item.get("kind") == "strategy" for item in payload.get("changes", []))):
+            raise DomainError("forbidden", "Strategies require a captured coaching review through the shared ledger")
+        if operation not in {"upsert", "submit_proposal", "apply_proposal", "reject_proposal", "preview_import", "commit_import", "request_review", "confirm_outcome", "move_session", "swap_sessions", "save_chart", "import_course", "request_elevation"}:
             raise DomainError("invalid_input", "Unsupported operation in M2")
         if principal.role == "mcp" and operation not in {"submit_proposal", "upsert", "confirm_outcome", "move_session", "swap_sessions", "save_chart"}:
             raise DomainError("forbidden", "MCP requires human application")
@@ -227,6 +256,9 @@ class CoachService:
             raise DomainError("forbidden", "Autonomous policy is disabled")
 
     def _dispatch(self, tx, principal, operation, payload, expected):
+        if operation in {"import_course", "request_elevation"}:
+            from .race_service import RaceService
+            return RaceService(self).dispatch(tx, principal, operation, payload, expected), "updated"
         if operation in {"confirm_outcome", "move_session", "swap_sessions"}:
             from .training_outcomes import TrainingOutcomes
             handler = TrainingOutcomes(self, self._training_repo())
@@ -252,7 +284,7 @@ class CoachService:
                 validate(item["kind"], item["data"])
                 if operation == "submit_proposal":
                     require(item["kind"] not in {"report", "outcome"}, "Athlete facts use explicit report/confirmation commands, not coaching proposals")
-                if principal.role == "scheduler" and item["kind"] not in {"plan", "session"}:
+                if principal.role == "scheduler" and item["kind"] not in {"plan", "session", "strategy"}:
                     raise DomainError("forbidden", "Scheduler candidates can only change plans/sessions")
                 keys.append(f"{item['kind']}:{item['id']}")
             require(len(keys) == len(set(keys)), "Duplicate changes")
@@ -297,6 +329,12 @@ class CoachService:
             raise DomainError("stale_revision", "New material state requires refreshed proposal", {"current_revisions": additions})
         changes = [self._put(tx, principal, item, data["dependencies"]) for item in data["changes"]]
         self._validate_schedule(tx, principal, {item["id"] for item in data["changes"] if item["kind"] == "session"})
+        # Strategy authority follows the complete committed preparation state.
+        # Exclude only its own collection to avoid self-invalidation.
+        for index, changed in enumerate(changes):
+            if changed["kind"] == "strategy":
+                dependencies = {key: revision for key, revision in self._vector(tx, principal).items() if key != "collection:strategy"}
+                changes[index] = tx.put("strategy", changed["id"], principal.athlete_id, dict(changed["payload"], evidence_dependencies=dependencies), changed["revision"])
         updated = tx.put("proposal", proposal["id"], principal.athlete_id, dict(data, state="applied"), proposal["revision"])
         self._record_provider_application(tx, principal, updated, "applied")
         return {"proposal": updated, "changes": changes}, "applied"
@@ -308,10 +346,14 @@ class CoachService:
         data = row["payload"]
         return data.get("account_scope") not in {None, "", "legacy-unbound"} and approved_activity_source(data.get("source")) and all(data.get(name) is None or approved_activity_source(data[name]) for name in ("metrics_source", "stream_source"))
 
-    def query(self, operation, principal, *, kind=None, entity_id=None, limit=100, cursor=None, identity=None, components=None, job_id=None, account_scope=None, session_id=None, plan_id=None, spec=None, from_date=None, through_date=None, chart_id=None, history_cursor=None, report_id=None):
+    def query(self, operation, principal, *, kind=None, entity_id=None, limit=100, cursor=None, identity=None, components=None, job_id=None, account_scope=None, session_id=None, plan_id=None, spec=None, from_date=None, through_date=None, chart_id=None, history_cursor=None, report_id=None, event_id=None, course_version_id=None, include_geometry=False):
         require(isinstance(principal, Principal), "Trusted principal required")
         if principal.installation_id != self.database.installation_id:
             raise DomainError("forbidden", "Wrong installation")
+        if operation in {"race_workspace", "course_profile", "elevation_job"}:
+            from .race_queries import RaceQueries
+            return RaceQueries(self).run(operation, principal, event_id=event_id or entity_id, course_version_id=course_version_id or entity_id, job_id=job_id or entity_id, limit=limit, cursor=cursor, include_geometry=include_geometry)
+        require(event_id is None and course_version_id is None and include_geometry is False, "Race parameters require an explicit race query")
         if operation in {"session_review", "list_session_reviews", "training_comparison", "evaluate_chart", "list_charts", "training_reconciliation", "report_history"}:
             from .training_queries import TrainingQueries
             return TrainingQueries(self, self._training_repo()).run(operation, principal, session_id=session_id or entity_id, plan_id=plan_id, spec=spec, from_date=from_date, through_date=through_date, chart_id=chart_id, history_cursor=history_cursor, report_id=report_id, limit=limit, cursor=cursor)
@@ -409,8 +451,9 @@ class CoachService:
         from .storage import digest
         import json
         payload = envelope["payload"]
-        fields(payload, {"question", "operation"}, {"question"})
-        require(payload.get("operation", "coaching_review") == "coaching_review", "Unsupported coaching operation")
+        fields(payload, {"question", "operation", "event_id"}, {"question"})
+        require(payload.get("operation", "coaching_review") in {"coaching_review", "race_review"}, "Unsupported coaching operation")
+        require((payload.get("operation") == "race_review") == (payload.get("event_id") is not None), "Race review requires explicit event selection")
         scope = f"{principal.installation_id}:{principal.athlete_id}:{principal.actor_id}:request_review"
         with self.database.read() as tx:
             receipt = tx.connection.execute("SELECT payload_hash,result FROM command_receipts WHERE scope=? AND request_id=?", (scope, envelope["request_id"])).fetchone()
@@ -421,7 +464,7 @@ class CoachService:
         config = getattr(self, "coaching_configuration", None)
         if config is None:
             raise DomainError("not_ready", "Trusted coaching configuration is required")
-        snapshot = self.evidence_compiler.compile(principal, payload["question"], provider_identity=config["provider_identity"])
+        snapshot = self.evidence_compiler.compile(principal, payload["question"], provider_identity=config["provider_identity"], event_id=payload.get("event_id"))
         repository = self._coaching_repo()
         with self.database.transaction(self.lease) as tx:
             def action():
@@ -443,13 +486,34 @@ class CoachService:
             raise DomainError("not_ready", "Training outcome/report history requires explicit reconciliation before provider Apply")
         today = self._today(tx, principal)
         for item in changes:
-            require(item["kind"] in {"plan", "session"}, "Provider changes may only affect plan/session intent")
+            require(item["kind"] in {"plan", "session", "strategy"}, "Provider changes may only affect plan/session intent")
             existing = tx.get(item["kind"], item["id"])
             if existing:
                 self._owned(tx, principal, item["kind"], item["id"])
                 require(f"{item['kind']}:{item['id']}" in snapshot["dependencies"], "Provider cannot edit uncaptured existing intent")
+            if item["kind"] == "strategy":
+                from .race_contracts import normalize_strategy, running_timing_available
+                race = snapshot["mandatory"].get("race")
+                require(race and race["course"] and race["event"]["id"] == item["data"]["event_id"], "Strategy requires captured selected event/course")
+                require(race["perspective"] == "preparation_execution", "Past races allow retrospective and recovery only")
+                require(race["course"]["version_id"] == item["data"]["course_version_id"], "Strategy course differs from captured version")
+                summary = race["course"]["summary"]
+                timing = running_timing_available(snapshot) and not summary.get("discontinuities", 0) and summary.get("missing_elevation_points", 0) == 0
+                item["data"] = normalize_strategy(item["data"], summary=summary, timed_evidence=timing, mode=snapshot["mode"])
+            if item["kind"] == "plan":
+                race = snapshot["mandatory"].get("race")
+                captured_plans = [row["id"] for row in snapshot["mandatory"].get("plans", [])]
+                require(not race or not captured_plans or item["id"] in captured_plans, "Race phases must use the captured active plan")
+                existing_goals = set(existing["payload"]["goal_ids"]) if existing else set()
+                require(existing_goals <= set(item["data"]["goal_ids"]), "Race coaching cannot silently remove competing goals")
             if item["kind"] == "session":
                 data = item["data"]
+                race = snapshot["mandatory"].get("race")
+                if race:
+                    captured_plans = [row["id"] for row in snapshot["mandatory"].get("plans", [])]
+                    require(not captured_plans or data["plan_id"] in captured_plans, "Race preparation must use the captured active plan")
+                    if race["perspective"] == "retrospective_recovery" and data.get("event_id") == race["event"]["id"]:
+                        require(data.get("purpose") == "recovery", "Past races allow future recovery only")
                 from session_instructions import validate_quality_session
                 validate_quality_session({"sport": data["sport"], "workout_type": str(data.get("workout_type") or data["instructions"]), "amount": str(data.get("amount") or ""), "target": str(data.get("target") or data["instructions"]), "workout": data.get("workout")})
                 workout = data.get("workout")
@@ -482,6 +546,9 @@ class CoachService:
             try:
                 review = normalize_review(review_payload, policy=policy, snapshot=snapshot)
                 self._provider_guard(tx, principal, review["changes"], snapshot)
+                for item in review["changes"]:
+                    if item["kind"] == "strategy":
+                        item["data"].update(source_snapshot_id=snapshot["snapshot_id"], source_attempt_id=attempt_id, evidence_dependencies={key: revision for key, revision in snapshot["dependencies"].items() if (key.split(":", 1)[1] if key.startswith("collection:") else key.split(":", 1)[0]) not in {"strategy", "session", "plan"}})
                 proposal = None
                 if review["changes"]:
                     proposal_id = "review-proposal-" + digest([attempt_id, validator_version])[:32]
@@ -557,3 +624,31 @@ class CoachService:
     def _training_repo(self):
         from .storage.training_repository import TrainingRepository
         return TrainingRepository(self.database)
+
+
+    def _race_repo(self):
+        from .storage.race_repository import RaceRepository
+        return getattr(self, "race_repository", None) or RaceRepository(self.database)
+
+    def upload_course(self, principal, data):
+        """Authenticated bounded binary host seam; commands receive a manifest hash only."""
+        require(isinstance(principal, Principal) and principal.installation_id == self.database.installation_id and principal.role == "human", "Authenticated human upload required")
+        from .race_service import RaceService
+        return RaceService(self).upload(principal, data)
+
+    def export_course(self, principal, course_version_id, *, format="gpx", strategy_id=None):
+        require(isinstance(principal, Principal) and principal.installation_id == self.database.installation_id and principal.role == "human", "Authenticated export required")
+        from .race_service import RaceService
+        return RaceService(self).export(principal, course_version_id, format=format, strategy_id=strategy_id)
+
+
+    def download_course_artifact(self, principal, artifact_id):
+        """Private host download seam; resolve only tenant manifest IDs, never paths."""
+        require(isinstance(principal, Principal) and principal.installation_id == self.database.installation_id and principal.role == "human", "Authenticated human download required")
+        text(artifact_id, "artifact ID", 128)
+        repository = self._race_repo()
+        with self.database.read() as tx:
+            manifest = tx.connection.execute("SELECT * FROM race_artifacts WHERE athlete_id=? AND sha256=?", (principal.athlete_id, artifact_id)).fetchone()
+            if manifest is None:
+                raise DomainError("not_found", "Private artifact not found")
+            return {"data": repository.artifacts.read(principal.athlete_id, artifact_id), "media_type": manifest["media_type"], "size_bytes": manifest["size_bytes"]}

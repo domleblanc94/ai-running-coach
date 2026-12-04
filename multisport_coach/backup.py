@@ -11,11 +11,13 @@ from pathlib import Path
 from .migration import (MigrationConflict, canonical, digest, _cell, _within,
                         bounded_read, bounded_hash, MAX_FILE_BYTES, MAX_TOTAL_BYTES,
                         MAX_TABLES, MAX_ROWS)
-from .storage.database import MIGRATIONS
+from .storage.database import MIGRATIONS, StorageError
+from .storage.race_artifacts import PrivateArtifactStore, MAX_ARTIFACT_BYTES
 
 
 MAX_BACKUP_DB_BYTES = 32 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_RACE_BACKUP_BYTES = 128 * 1024 * 1024
 
 
 def _sha(path):
@@ -47,7 +49,33 @@ def database_inventory(path):
                 "user_version": conn.execute("PRAGMA user_version").fetchone()[0]}
 
 
-def create_backup(database, destination, *, required_files=()):
+def _race_artifact_entries(database, store):
+    """Only database-manifest references are copied; crash orphans remain private."""
+    entries = {}
+    with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'race_artifacts' not in names:
+            return entries
+        rows = conn.execute('SELECT athlete_id,sha256,size_bytes FROM race_artifacts').fetchall()
+        if len(rows) > MAX_TABLES:
+            raise MigrationConflict('Synthetic backup artifact count limit exceeded')
+        total = 0
+        for athlete_id, sha, size in rows:
+            try:
+                verified = store.verify(athlete_id, sha)
+            except StorageError as error:
+                raise MigrationConflict('Race artifact missing or corrupt') from error
+            if size != verified['size_bytes']:
+                raise MigrationConflict('Race artifact manifest size mismatch')
+            total += size
+            if size > MAX_ARTIFACT_BYTES or total > MAX_RACE_BACKUP_BYTES:
+                raise MigrationConflict('Synthetic backup artifact size limit exceeded')
+            relative = store.tenant_key(athlete_id) + '/' + sha[:2] + '/' + sha
+            entries[relative] = sha
+    return entries
+
+
+def create_backup(database, destination, *, required_files=(), artifact_store=None):
     """Snapshot SQLite with its backup API, including committed WAL state.
 
     Source must be a synthetic target. Explicit required files are copied and
@@ -80,6 +108,15 @@ def create_backup(database, destination, *, required_files=()):
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as src:
         with closing(sqlite3.connect(db_copy)) as dst:
             src.backup(dst)
+    store = artifact_store or PrivateArtifactStore(root / 'private-artifacts')
+    race_entries = _race_artifact_entries(db_copy, store)
+    for relative, sha in race_entries.items():
+        source = _within(store.root, relative)
+        target = _within(destination / 'artifacts', relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        if _sha(target) != sha or _sha(source) != sha:
+            raise MigrationConflict('Race artifact changed during backup')
     for relative, sha in entries.items():
         target = _within(destination / "files", relative)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -87,7 +124,7 @@ def create_backup(database, destination, *, required_files=()):
         if _sha(target) != sha or _sha(_within(root, relative)) != sha:
             raise MigrationConflict("Required file changed during backup")
     manifest = {"format": "multisport-backup/1", "database_sha256": _sha(db_copy),
-                "database_inventory": database_inventory(db_copy), "files": entries,
+                "database_inventory": database_inventory(db_copy), "files": entries, "race_artifacts": race_entries,
                 "scope": "synthetic-isolated-rehearsal", "external_calls_enabled": False}
     (destination / "manifest.json").write_text(canonical(manifest) + "\n", encoding="utf-8")
     return manifest
@@ -123,6 +160,9 @@ def validate_backup(backup):
             raise MigrationConflict("Synthetic backup artifact size limit exceeded")
         if _sha(_within(root / "files", relative)) != sha:
             raise MigrationConflict("Required backup artifact hash mismatch")
+    race_entries = _race_artifact_entries(root / 'database.sqlite', PrivateArtifactStore(root / 'artifacts'))
+    if race_entries != manifest.get('race_artifacts', {}):
+        raise MigrationConflict('Race artifact backup manifest mismatch')
     return manifest
 
 
@@ -145,19 +185,26 @@ def restore_backup(backup, destination):
         if "workspace_owner" not in names:
             raise MigrationConflict("Unknown ownership schema; restore cannot activate")
         conn.execute("UPDATE workspace_owner SET expires_at=0")
+        if 'race_elevation_jobs' in names:
+            conn.execute("UPDATE race_elevation_jobs SET state='offline' WHERE state NOT IN ('completed','cancelled','offline')")
         conn.commit()
     for relative in manifest["files"]:
         output = _within(target / "files", relative)
         output.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(_within(root / "files", relative), output)
+    for relative in manifest.get('race_artifacts', {}):
+        output = _within(target / 'private-artifacts', relative)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_within(root / 'artifacts', relative), output)
+    _race_artifact_entries(target / 'database.sqlite', PrivateArtifactStore(target / 'private-artifacts'))
     (target / ".synthetic-workspace").write_text("isolated restore rehearsal\n", encoding="utf-8")
     restored_inventory = database_inventory(target / "database.sqlite")
     for name, expected in manifest["database_inventory"]["tables"].items():
-        if name != "workspace_owner" and restored_inventory["tables"].get(name) != expected:
+        if name not in {"workspace_owner", "race_elevation_jobs"} and restored_inventory["tables"].get(name) != expected:
             raise MigrationConflict("Restored semantic data differs from backup")
     receipt = {"format": "multisport-restore/1", "backup_sha256": digest(manifest),
                "external_calls_enabled": False, "scheduler_enabled": False,
-               "ownership_reset": True, "original_inventory": manifest["database_inventory"],
+               "ownership_reset": True, "elevation_jobs_disabled": True, "original_inventory": manifest["database_inventory"],
                "restored_inventory": restored_inventory}
     (target / "restore.json").write_text(canonical(receipt) + "\n", encoding="utf-8")
     return receipt

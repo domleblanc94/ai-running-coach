@@ -58,7 +58,7 @@ def finish_validation(repo, tx, attempt_id, *, validator_version, outcome, revie
     snapshot = repo.get_snapshot(tx, job['athlete_id'], job['snapshot_id'])
     if review is not None:
         policy = ModePolicy(**{key: snapshot['budget'][key] for key in ModePolicy.__dataclass_fields__})
-        review = normalize_review(review, policy=policy, snapshot=snapshot)
+        review = normalize_review(review, policy=policy, snapshot=snapshot, trusted=True)
     if outcome == 'valid':
         if review is None:
             raise StorageError('invalid_input')

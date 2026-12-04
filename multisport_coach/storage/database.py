@@ -48,8 +48,9 @@ _SCHEMA = (
 from .schema_v2 import SCHEMA_V2
 from .schema_v3 import SCHEMA_V3
 from .schema_v4 import SCHEMA_V4
+from .schema_v5 import SCHEMA_V5
 
-MIGRATIONS = ((1, _SCHEMA), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4))
+MIGRATIONS = ((1, _SCHEMA), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4), (5, SCHEMA_V5))
 
 
 class Database:

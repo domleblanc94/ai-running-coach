@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from workout_schema import validate_workout
 
 API_VERSION = 1
-KINDS = {"profile", "availability", "goal", "event", "plan", "session", "report", "outcome", "chart"}
+KINDS = {"profile", "availability", "goal", "event", "plan", "session", "report", "outcome", "chart", "strategy"}
 SPORTS = {"running", "cycling", "swimming", "strength", "triathlon", "other"}
 
 
@@ -69,6 +69,9 @@ def ids(value):
 def validate(kind, data):
     """Return normalized JSON-shaped entity; reject unsupported fields and NaN."""
     require(kind in KINDS, "Unsupported aggregate kind")
+    if kind == "strategy":
+        from .race_contracts import normalize_strategy
+        return normalize_strategy(data)
     if kind == "chart":
         from .training_contracts import normalize_chart_spec
         fields(data, {"title", "spec"}, {"title", "spec"})
@@ -82,8 +85,8 @@ def validate(kind, data):
         "availability": ({"timezone", "weekly_minutes", "exceptions"}, {"timezone", "weekly_minutes"}),
         "goal": ({"priority", "sport", "event_id", "description", "archived"}, {"priority", "sport", "description"}),
         "event": ({"sport", "date", "distance_m", "outcome_targets", "course_id"}, {"sport", "date"}),
-        "plan": ({"goal_ids", "title", "active", "dependencies"}, {"goal_ids", "title", "dependencies"}),
-        "session": ({"plan_id", "sport", "date", "duration_minutes", "distance_m", "instructions", "event_id", "workout", "workout_type", "amount", "target"}, {"plan_id", "sport", "date", "instructions"}),
+        "plan": ({"goal_ids", "title", "active", "dependencies", "phases"}, {"goal_ids", "title", "dependencies"}),
+        "session": ({"plan_id", "sport", "date", "duration_minutes", "distance_m", "instructions", "event_id", "workout", "workout_type", "amount", "target", "purpose", "goal_id"}, {"plan_id", "sport", "date", "instructions"}),
         "report": ({"date", "rpe", "comment", "session_id", "activity_id", "supersedes_id"}, {"date", "comment"}),
         "outcome": ({"session_id", "completion", "disposition", "activity_ids", "report_ids", "supersedes_id"}, {"session_id", "completion", "disposition", "activity_ids", "report_ids"}),
     }
@@ -156,6 +159,10 @@ def validate(kind, data):
         number(data["rpe"], "RPE", 1)
         require(data["rpe"] <= 10, "RPE exceeds 10")
     if kind == "session":
+        if "purpose" in data:
+            require(data["purpose"] in {"preparation", "rehearsal", "taper", "recovery", "race"}, "Invalid session purpose")
+        if data.get("goal_id") is not None:
+            text(data["goal_id"], "goal ID", 128)
         for key in ("workout_type", "amount", "target"):
             if key in data and data[key] is not None:
                 require(isinstance(data[key], (str, int, float)) and not isinstance(data[key], bool), "Invalid legacy workout field")
@@ -168,6 +175,12 @@ def validate(kind, data):
         if data["sport"] == "rest":
             require(data.get("duration_minutes") in (None, 0) and data.get("distance_m") in (None, 0) and not data.get("workout"), "Rest cannot prescribe training quantities")
     if kind == "plan":
+        if "phases" in data:
+            from training_phases import validate_phases
+            try:
+                validate_phases(data["phases"], max_items=1000)
+            except ValueError as error:
+                raise DomainError("invalid_input", str(error)) from error
         vector(data["dependencies"])
     if kind == "outcome":
         require(data["completion"] in {"unconfirmed", "completed", "shortened", "modified", "skipped"}, "Invalid completion")
