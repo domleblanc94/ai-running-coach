@@ -120,7 +120,7 @@ def normalize_review(payload, *, policy=None, snapshot=None, trusted=False):
         text(item["id"], "entity ID", 128)
         if item["kind"] == "strategy":
             require(trusted or not set(item["data"]) & {"source_snapshot_id", "source_attempt_id", "evidence_dependencies"}, "Provider cannot author strategy evidence authority")
-            require(payload["schema_version"] == 2 and snapshot is not None and snapshot["mandatory"].get("race"), "Strategy needs a versioned captured race review")
+            require(payload["schema_version"] == 2 and snapshot is not None and (snapshot["mandatory"].get("race") or snapshot["mandatory"].get("races")), "Strategy needs a versioned captured race review")
         if item["kind"] == "plan":
             require(snapshot is not None, "Plan candidate needs captured dependency metadata")
             captured = {key: value for key, value in snapshot["dependencies"].items() if key.split(":", 1)[0] in {"profile", "availability", "goal", "event", "course", "strategy"} or key in {"collection:profile", "collection:availability", "collection:goal", "collection:event", "collection:course", "collection:strategy"}}

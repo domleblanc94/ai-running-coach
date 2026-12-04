@@ -9,7 +9,7 @@ from .profile_contracts import workspace_readiness
 from .coaching_contracts import (ModePolicy, canonical, seal_snapshot, validate_snapshot, COMPILER_VERSION, PROMPT_VERSION, REVIEW_SCHEMA_VERSION, VALIDATOR_VERSION, POLICY_VERSION, SYSTEM_INSTRUCTION, REVIEW_JSON_SCHEMA)
 
 
-TRAINING_COMPILER_VERSION = "evidence-3-integrated-race"
+TRAINING_COMPILER_VERSION = "evidence-4-integrated-race-goals"
 
 
 def compiler_policy_eligible(snapshot):
@@ -76,6 +76,18 @@ class EvidenceCompiler:
             active = [row for row in mandatory["plans"] if row["payload"].get("active", True)]
             require(len(active) <= 1, "Multiple active plans require reconciliation")
             plan_id = active[0]["id"] if active else None
+            # Daily training reviews see the same race constraints as an explicit
+            # race review; course geometry never enters captured model evidence.
+            active_goals = set(active[0]["payload"]["goal_ids"]) if active else set()
+            race_event_ids = {row["payload"]["event_id"] for row in mandatory["goals"] if row["id"] in active_goals and not row["payload"].get("archived", False) and row["payload"].get("event_id")}
+            if race_event_ids:
+                strategies = self._bounded_rows(tx, principal.athlete_id, "strategy", 100)
+                mandatory["races"] = []
+                for event in mandatory["events"]:
+                    if event["id"] not in race_event_ids or event["payload"]["sport"] != "running":
+                        continue
+                    course = self.service._race_repo().selected_course(tx, principal.athlete_id, event["id"], include_route=False)
+                    mandatory["races"].append({"event": event, "course": course, "strategies": [row for row in strategies if row["payload"].get("event_id") == event["id"]], "perspective": "retrospective_recovery" if event["payload"]["date"] < today.isoformat() else "preparation_execution", "outcome_targets": event["payload"].get("outcome_targets", {"A": None, "B": None, "C": None}), "blank_targets_mean": "finish"})
             since = (today - timedelta(days=30)).isoformat()
             session_ids = [row[0] for row in tx.connection.execute("SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='session' AND e.athlete_id=? AND json_extract(r.payload,'$.plan_id')=? AND json_extract(r.payload,'$.date')>=? AND json_extract(r.payload,'$.date')<=? ORDER BY json_extract(r.payload,'$.date'),e.id LIMIT 301", (principal.athlete_id, plan_id, (today - timedelta(days=14)).isoformat(), (today + timedelta(days=28)).isoformat()))]
             require(len(session_ids) <= 300, "Mandatory plan intent exceeds bounded review scope")

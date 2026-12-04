@@ -493,7 +493,7 @@ class CoachService:
                 require(f"{item['kind']}:{item['id']}" in snapshot["dependencies"], "Provider cannot edit uncaptured existing intent")
             if item["kind"] == "strategy":
                 from .race_contracts import normalize_strategy, running_timing_available
-                race = snapshot["mandatory"].get("race")
+                race = snapshot["mandatory"].get("race") or next((race for race in snapshot["mandatory"].get("races", []) if race["event"]["id"] == item["data"]["event_id"]), None)
                 require(race and race["course"] and race["event"]["id"] == item["data"]["event_id"], "Strategy requires captured selected event/course")
                 require(race["perspective"] == "preparation_execution", "Past races allow retrospective and recovery only")
                 require(race["course"]["version_id"] == item["data"]["course_version_id"], "Strategy course differs from captured version")
@@ -503,12 +503,12 @@ class CoachService:
             if item["kind"] == "plan":
                 race = snapshot["mandatory"].get("race")
                 captured_plans = [row["id"] for row in snapshot["mandatory"].get("plans", [])]
-                require(not race or not captured_plans or item["id"] in captured_plans, "Race phases must use the captured active plan")
+                require(not (race or snapshot["mandatory"].get("races")) or not captured_plans or item["id"] in captured_plans, "Race phases must use the captured active plan")
                 existing_goals = set(existing["payload"]["goal_ids"]) if existing else set()
                 require(existing_goals <= set(item["data"]["goal_ids"]), "Race coaching cannot silently remove competing goals")
             if item["kind"] == "session":
                 data = item["data"]
-                race = snapshot["mandatory"].get("race")
+                race = snapshot["mandatory"].get("race") or next((race for race in snapshot["mandatory"].get("races", []) if race["event"]["id"] == data.get("event_id")), None)
                 if race:
                     captured_plans = [row["id"] for row in snapshot["mandatory"].get("plans", [])]
                     require(not captured_plans or data["plan_id"] in captured_plans, "Race preparation must use the captured active plan")

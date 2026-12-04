@@ -205,3 +205,24 @@ class RaceIntegrationTests(unittest.TestCase):
         updated = self.command("upsert", {"kind": "plan", "id": "active", "data": changed}, expected=expected)
         self.assertTrue(updated["ok"], updated)
         self.assertEqual(updated["value"]["payload"]["phases"], plan["payload"]["phases"])
+
+
+    def test_daily_training_review_captures_active_goal_races_without_geometry(self):
+        self.prepare()
+        mandatory = []
+        for mode in ("advanced", "low_token"):
+            snapshot = self.service.evidence_compiler.compile(self.principal, "Review my training", provider_identity=self.provider.configuration.identity, mode=mode)
+            races = snapshot["mandatory"]["races"]
+            self.assertEqual(len(races), 1)
+            self.assertEqual(races[0]["event"]["id"], "race")
+            self.assertEqual(races[0]["course"]["version_id"], self.course["version_id"])
+            self.assertEqual(races[0]["outcome_targets"], {"A": None, "B": None, "C": None})
+            self.assertNotIn('"lat"', json.dumps(races))
+            mandatory.append(races)
+        self.assertEqual(*mandatory)
+        admitted = self.command("request_review", {"question": "Review daily training across all active goals"})
+        self.assertTrue(admitted["ok"], admitted)
+        self.transport.response = fixture.Response(self.candidate())
+        result = self.worker.process(self.principal, admitted["value"]["job_id"])
+        self.assertEqual(result["status"], "validated", result)
+        self.assertEqual(len(self.transport.calls), 1)
