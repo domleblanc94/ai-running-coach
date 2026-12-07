@@ -122,3 +122,19 @@ def running_timing_available(snapshot):
             if not value.get("parent_activity_id"):
                 return True
     return False
+
+
+def race_distance_evidence(event, summary):
+    """Full-race timing needs distances within max(250 m, 5% event distance).
+
+    This measurement tolerance never scales geometry or infers repeated laps.
+    Unknown event distance blocks full-race estimates rather than implying equality.
+    """
+    distance = event.get('distance_m')
+    course = summary.get('distance_m') if summary else None
+    known = _numeric(distance) and distance > 0 and _numeric(course) and course > 0
+    tolerance = max(250, distance * .05) if known else None
+    compatible = known and abs(distance-course) <= tolerance
+    return {'event_distance_m': distance, 'course_distance_m': course,
+            'tolerance_m': tolerance, 'full_race_timing_available': bool(compatible),
+            'limitation': None if compatible else 'Event distance is unknown or differs materially from uploaded course; effort-only guidance required. Do not infer loops or scale route geometry.'}

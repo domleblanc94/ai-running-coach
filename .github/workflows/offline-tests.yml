@@ -34,8 +34,36 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install optional official MCP SDK
-        run: python -m pip install ".[mcp]"
-      - name: Check registered MCP tools and offline chat flow
-        run: python -m unittest discover -s tests -p test_coach_chat.py -v
+        run: python -m pip install ".[all,mcp]"
+      - name: Check legacy and native canonical MCP transports
+        run: |
+          python -m unittest discover -s tests -p test_coach_chat.py -v
+          python -m unittest discover -s tests -p test_m7_transport.py -v
+          python -m unittest discover -s tests -p test_m7_host_queries.py -v
+          python -m unittest discover -s tests -p test_m7_standalone.py -v
         env:
           COACH_TEST_NO_NETWORK: '1'
+
+  installed-artifact:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install build and exercised optional dependencies
+        run: python -m pip install build ".[all,mcp]"
+      - name: Plant synthetic misplaced credential and data fixtures
+        run: python scripts/check_wheel_privacy.py --plant-fixtures
+      - name: Build and inspect exact allowlisted source archive
+        run: |
+          python prepare_release.py --output "${{ runner.temp }}/candidate-source"
+          python scripts/check_wheel_privacy.py --source-archive "${{ runner.temp }}/candidate-source.zip"
+      - name: Build exact candidate wheel
+        run: python -m build --wheel --outdir "${{ runner.temp }}/candidate-wheel"
+      - name: Verify exact wheel allowlist and private fixture exclusion
+        run: python scripts/check_wheel_privacy.py --wheel "${{ runner.temp }}"/candidate-wheel/*.whl
+      - name: Install wheel without checkout imports
+        run: python -m pip install --no-deps --target "${{ runner.temp }}/installed-core" "${{ runner.temp }}"/candidate-wheel/*.whl
+      - name: Exercise isolated installed CLI UI exports and same-writer MCP
+        run: python -I -B scripts/check_installed_artifact.py --target "${{ runner.temp }}/installed-core" --scratch "${{ runner.temp }}/installed-smoke"

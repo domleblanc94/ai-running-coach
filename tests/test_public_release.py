@@ -101,7 +101,7 @@ else:
             self.assertIsNone(re.search(r"Path\(['\"][A-Za-z]:[/\\]Users[/\\][^'\"]+[/\\]Downloads",text),str(path)+" has a machine-specific private fixture fallback")
 
     def test_demo_server_does_not_expose_project_credentials_or_bind_all_interfaces(self):
-        readme=(ROOT/'README.md').read_text(encoding='utf-8')
+        readme=(ROOT/'README.md').read_text(encoding='utf-8')+'\n'+(ROOT/'docs/LEGACY_README.md').read_text(encoding='utf-8')
         commands=[line.strip() for line in readme.splitlines() if re.search(r'python(?:3)? -m http\.server',line)]
         self.assertTrue(commands)
         for command in commands:

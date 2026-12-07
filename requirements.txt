@@ -8,3 +8,6 @@ fitdecode==0.11.0
 
 # Windows has no system IANA timezone database for canonical athlete dates.
 tzdata>=2025.2; platform_system == "Windows"
+
+# Canonical saved calendar PDF export and bundled Unicode font.
+reportlab==4.4.9

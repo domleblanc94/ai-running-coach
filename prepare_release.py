@@ -23,6 +23,11 @@ SOURCE_FILES += ["multisport_coach/training_contracts.py", "multisport_coach/tra
 # Explicit M6 source allowlist; private course blobs and saved evidence remain excluded.
 SOURCE_FILES += ["multisport_coach/race_contracts.py", "multisport_coach/race_course.py", "multisport_coach/race_queries.py", "multisport_coach/race_service.py", "multisport_coach/elevation_worker.py", "multisport_coach/export_service.py", "multisport_coach/storage/schema_v5.py", "multisport_coach/storage/race_artifacts.py", "multisport_coach/storage/race_repository.py"]
 
+
+# Explicit canonical host source allowlist; no credentials, jobs or artifact stores.
+SOURCE_FILES += ["multisport_coach/__main__.py", "multisport_coach/host_runtime.py", "multisport_coach/host_jobs.py", "multisport_coach/host_config.py", "multisport_coach/host_secrets.py", "multisport_coach/host_transport.py", "multisport_coach/host_queries.py", "multisport_coach/host_views.py", "multisport_coach/host_setup.py", "multisport_coach/canonical_mcp.py", "multisport_coach/canonical_relay.py", "multisport_coach/canonical_exports.py", "multisport_coach/web_assets/index.html", "multisport_coach/web_assets/app.js", "multisport_coach/web_assets/styles.css", "multisport_coach/web_assets/course-map.js", "multisport_coach/web_assets/leaflet/leaflet.js", "multisport_coach/web_assets/leaflet/leaflet.css", "multisport_coach/web_assets/leaflet/LICENSE", "multisport_coach/web_assets/leaflet/sources.json", "multisport_coach/production_migration.py", "scripts/check_installed_artifact.py", "scripts/check_wheel_privacy.py"]
+
+
 def build_release(source,output,create_archive=True):
     source=Path(source).resolve();output=Path(output).resolve()
     if output==source or source in output.parents and output.relative_to(source).parts[0] not in {"release","dist"}:
@@ -33,7 +38,7 @@ def build_release(source,output,create_archive=True):
     if any(output.iterdir()):raise ValueError("Release output must be empty; choose a new directory")
     paths=list(SOURCE_FILES)
     paths.extend("dashboard_assets/"+name for name in ["calendar-layout.js","chart-LICENSE.md","chart.js","fa-brands-400.woff2","fa-regular-400.woff2","fa-solid-900.woff2","fontawesome-LICENSE.txt","fontawesome.css","marked-LICENSE.md","marked.js","purify-LICENSE.txt","purify.js","sources.json","tailwind-LICENSE.txt","tailwind.js","workout-fit.js","workout-ui.js"])
-    paths.extend(["examples/athlete.template.md","examples/activities.csv","examples/activities.json","docs/THIRD_PARTY.md","docs/RELEASE_REVIEW.md","docs/STANDALONE.md","docs/RACE_PLANNING.md","docs/ADVANCED_PLANNING.md","docs/CHAT_WITH_COACH.md",".github/workflows/offline-tests.yml",".github/workflows/pages.yml"])
+    paths.extend(["examples/athlete.template.md","examples/activities.csv","examples/activities.json","docs/THIRD_PARTY.md","docs/RELEASE_REVIEW.md","docs/STANDALONE.md","docs/LEGACY_STANDALONE.md","docs/LEGACY_README.md","docs/MIGRATION.md","docs/CONNECTOR_UPGRADE.md","docs/RACE_PLANNING.md","docs/ADVANCED_PLANNING.md","docs/CHAT_WITH_COACH.md",".github/workflows/offline-tests.yml",".github/workflows/pages.yml"])
     paths.extend(str(p.relative_to(source)).replace("\\","/") for p in (source/"tests").glob("test_*.py") if p.is_file())
     paths.append("tests/test_training_chart.js")
     if (source/"LICENSE").is_file():paths.append("LICENSE")
@@ -43,7 +48,7 @@ def build_release(source,output,create_archive=True):
             raise ValueError("Release sources must be regular files within the checkout: "+name)
         if not origin.is_file():raise ValueError("Required release source missing: "+name)
         target=output/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(origin,target)
-    manifest={"format":1,"release":"1.7.0","license_status":"selected" if (output/"LICENSE").exists() else "pending maintainer decision","files":[{"path":name,"sha256":hashlib.sha256((output/name).read_bytes()).hexdigest()} for name in sorted(set(paths))]}
+    manifest={"format":1,"release":"2.0.0rc1","license_status":"selected" if (output/"LICENSE").exists() else "pending maintainer decision","files":[{"path":name,"sha256":hashlib.sha256((output/name).read_bytes()).hexdigest()} for name in sorted(set(paths))]}
     (output/"release-manifest.json").write_text(json.dumps(manifest,indent=2)+"\n",encoding="utf-8")
     if not create_archive:return output
     with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:

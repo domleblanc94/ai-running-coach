@@ -45,6 +45,29 @@ class RaceIntegrationTests(unittest.TestCase):
         self.counter = counter
         return self.service.execute(operation, {"api_version": 1, "request_id": f"race-command-{counter}", "expected_revisions": expected if expected is not None else self.revisions(), "payload": payload}, self.principal)
 
+    def test_saved_retry_authority_excludes_terminal_and_expired_jobs_without_mutation(self):
+        imported = self.prepare(missing=True)
+        job_id = imported['value']['elevation_job']['job_id']
+        def saved():
+            return self.service.query('race_workspace', self.principal, event_id='race')['value']['elevation_job']
+        self.assertEqual(saved()['job_id'], job_id)
+        repo = self.service._race_repo()
+        with self.db.transaction(self.lease, now=self.now) as tx:
+            repo.update_elevation_job(tx, self.principal.athlete_id, job_id, state='partial')
+        self.assertIsNone(saved())
+        with self.db.transaction(self.lease, now=self.now) as tx:
+            repo.request_elevation(tx, self.principal.athlete_id, self.course['version_id'], 'expired-table', deadline=self.now-1)
+            repo.request_elevation(tx, self.principal.athlete_id, self.course['version_id'], 'expired-checkpoint')
+            job = repo.get_elevation_job(tx, self.principal.athlete_id, 'expired-checkpoint')
+            checkpoint = dict(job['checkpoint'], deadline=self.now-1)
+            repo.update_elevation_job(tx, self.principal.athlete_id, 'expired-checkpoint', state='retryable', checkpoint=checkpoint)
+        self.assertIsNone(saved())
+        with self.db.read() as tx:
+            self.assertEqual(repo.get_elevation_job(tx, self.principal.athlete_id, 'expired-checkpoint')['state'], 'retryable')
+        with self.db.transaction(self.lease, now=self.now) as tx:
+            repo.request_elevation(tx, self.principal.athlete_id, self.course['version_id'], 'fresh-retry', deadline=self.now+60)
+        self.assertEqual(saved()['job_id'], 'fresh-retry')
+
     def candidate(self, *, numerical=False):
         sections = self.course["summary"]["sections"]
         pickup = next(section["start_m"] for section in sections if section["start_m"] >= self.course["summary"]["distance_m"] / 2)

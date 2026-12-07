@@ -82,7 +82,7 @@ class CoachService:
             for entity_id in data.get(name, []):
                 self._owned(tx, principal, target, entity_id)
         if kind == "strategy":
-            from .race_contracts import normalize_strategy
+            from .race_contracts import normalize_strategy, race_distance_evidence
             version = self._race_repo().get_course_version(tx, principal.athlete_id, data["course_version_id"], include_route=False)
             require(version["event_id"] == data["event_id"], "Strategy/course event differs")
             selected = self._race_repo().selected_course(tx, principal.athlete_id, data["event_id"])
@@ -90,7 +90,7 @@ class CoachService:
             plan = self._owned(tx, principal, "plan", data["plan_id"])
             require(plan["payload"].get("active", True), "Race strategy requires the active plan")
             require(any(self._owned(tx, principal, "goal", gid)["payload"].get("event_id") == data["event_id"] for gid in plan["payload"]["goal_ids"]), "Race strategy must share an event-backed goal in the plan")
-            normalize_strategy(data, summary=version["summary"], timed_evidence=True)
+            normalize_strategy(data, summary=version["summary"], timed_evidence=race_distance_evidence(self._owned(tx, principal, "event", data["event_id"])["payload"], version["summary"])["full_race_timing_available"])
         if kind == "session" and data.get("purpose"):
             require(data.get("event_id") and data.get("goal_id"), "Race preparation requires explicit event and goal association")
             goal = self._owned(tx, principal, "goal", data["goal_id"])
@@ -492,13 +492,13 @@ class CoachService:
                 self._owned(tx, principal, item["kind"], item["id"])
                 require(f"{item['kind']}:{item['id']}" in snapshot["dependencies"], "Provider cannot edit uncaptured existing intent")
             if item["kind"] == "strategy":
-                from .race_contracts import normalize_strategy, running_timing_available
+                from .race_contracts import normalize_strategy, running_timing_available, race_distance_evidence
                 race = snapshot["mandatory"].get("race") or next((race for race in snapshot["mandatory"].get("races", []) if race["event"]["id"] == item["data"]["event_id"]), None)
                 require(race and race["course"] and race["event"]["id"] == item["data"]["event_id"], "Strategy requires captured selected event/course")
                 require(race["perspective"] == "preparation_execution", "Past races allow retrospective and recovery only")
                 require(race["course"]["version_id"] == item["data"]["course_version_id"], "Strategy course differs from captured version")
                 summary = race["course"]["summary"]
-                timing = running_timing_available(snapshot) and not summary.get("discontinuities", 0) and summary.get("missing_elevation_points", 0) == 0
+                timing = race_distance_evidence(race["event"]["payload"], summary)["full_race_timing_available"] and running_timing_available(snapshot) and not summary.get("discontinuities", 0) and summary.get("missing_elevation_points", 0) == 0
                 item["data"] = normalize_strategy(item["data"], summary=summary, timed_evidence=timing, mode=snapshot["mode"])
             if item["kind"] == "plan":
                 race = snapshot["mandatory"].get("race")

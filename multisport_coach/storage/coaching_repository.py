@@ -196,8 +196,14 @@ class CoachingRepository:
         policy = self._policy(tx)
         extra = tx.connection.execute('SELECT amount FROM coaching_extra_allowances WHERE installation_id=? AND utc_day=?', (self.installation_id, utc_day)).fetchone()
         used = tx.connection.execute("SELECT COUNT(*) FROM coaching_attempts WHERE installation_id=? AND utc_day=? AND budget_state!='released'", (self.installation_id, utc_day)).fetchone()[0]
+        legacy = tx.get('migration_budget', 'legacy-budget-handoff')
+        legacy_used = 0
+        if legacy and legacy['payload'].get('utc_day') == utc_day:
+            saved = legacy['payload']
+            legacy_used = saved.get('known_request_count', 0) if saved.get('budget_mode') == 'counted_legacy_requests' else policy['daily_limit']
+        used += legacy_used
         run_used = tx.connection.execute("SELECT COUNT(*) FROM coaching_attempts WHERE installation_id=? AND run_id=? AND budget_state!='released'", (self.installation_id, run_id)).fetchone()[0] if run_id is not None else None
-        return {'utc_day': utc_day, 'daily_limit': policy['daily_limit'], 'extra_allowance': extra['amount'] if extra else 0, 'used': used, 'run_limit': policy['run_limit'], 'run_used': run_used, 'cooldown_until': policy['cooldown_until'], 'cooldown_reason': policy['cooldown_reason'], 'cooldown_method': policy['cooldown_method']}
+        return {'utc_day': utc_day, 'daily_limit': policy['daily_limit'], 'extra_allowance': extra['amount'] if extra else 0, 'used': used, 'legacy_used': legacy_used, 'legacy_budget': legacy['payload'] if legacy and legacy['payload'].get('utc_day') == utc_day else None, 'run_limit': policy['run_limit'], 'run_used': run_used, 'cooldown_until': policy['cooldown_until'], 'cooldown_reason': policy['cooldown_reason'], 'cooldown_method': policy['cooldown_method']}
 
     def check_lease_coverage(self, tx, lease, deadline, grace=5):
         """Host owns renewal; refuse paid I/O without room to persist its outcome."""

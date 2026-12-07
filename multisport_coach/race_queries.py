@@ -54,6 +54,12 @@ class RaceQueries:
                     except DomainError:
                         strategy["evidence_current"] = False
                     strategy["availability"] = "current" if strategy["evidence_current"] else "stale"
+                elevation_job = None
+                if course:
+                    active_job = tx.connection.execute("SELECT job_id FROM race_elevation_jobs WHERE athlete_id=? AND version_id=? AND state IN ('pending','running','retryable') AND (deadline IS NULL OR deadline>?) AND (json_extract(checkpoint,'$.deadline') IS NULL OR json_extract(checkpoint,'$.deadline')>?) ORDER BY rowid DESC LIMIT 1", (principal.athlete_id, course['version_id'], self.service._coaching_now(), self.service._coaching_now())).fetchone()
+                    if active_job:
+                        saved_job = self.repository.get_elevation_job(tx, principal.athlete_id, active_job['job_id'])
+                        elevation_job = {key: saved_job[key] for key in ('job_id', 'version_id', 'state')}
                 today = self.service._today(tx, principal)
-                value = {"event": event, "course": course, "course_availability": availability, "goals": goals, "plans": plans, "sessions": sessions, "strategies": strategies, "current_phases": [{"plan_id": row["id"], "phase": phase_for_date(row["payload"], today)} for row in plans], "perspective": "retrospective_recovery" if event["payload"]["date"] < today else "preparation_execution", "outcome_targets": event["payload"].get("outcome_targets", {"A": None, "B": None, "C": None}), "blank_targets_mean": "finish"}
+                value = {"event": event, "course": course, "course_availability": availability, "elevation_job": elevation_job, "goals": goals, "plans": plans, "sessions": sessions, "strategies": strategies, "current_phases": [{"plan_id": row["id"], "phase": phase_for_date(row["payload"], today)} for row in plans], "perspective": "retrospective_recovery" if event["payload"]["date"] < today else "preparation_execution", "outcome_targets": event["payload"].get("outcome_targets", {"A": None, "B": None, "C": None}), "blank_targets_mean": "finish"}
             return self.service._bounded({"ok": True, "status": "read", "value": value, "revisions": self.service._vector(tx, principal), "as_of": self.service.clock(), "warnings": []})
