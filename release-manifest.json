@@ -245,7 +245,7 @@
     },
     {
       "path": "multisport_coach/__main__.py",
-      "sha256": "a37deb9b914ffd71e3dd5ca4ce944ff22aefc0a37e365901cf7d9f7efc9d7626"
+      "sha256": "9d2a237b890d1180e19db5f7540c7e11fa5b27e20e91806384fe761ee946af9f"
     },
     {
       "path": "multisport_coach/adapters.py",
@@ -741,7 +741,7 @@
     },
     {
       "path": "tests/test_m7_standalone.py",
-      "sha256": "6b356a4dec0625e6fb63069681e17a0a4c0f506c69662962509c27756667d2fb"
+      "sha256": "6c05e669497cffef7b7d824199e177c38b093dc9026f9ffa51bb64916d21c338"
     },
     {
       "path": "tests/test_m7_transport.py",

@@ -1,8 +1,11 @@
 """Explicit canonical standalone host: python -m multisport_coach init|serve."""
 import argparse
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import sys
+import signal
+import threading
 from .coaching_provider import TokenEstimate
 from .domain import Principal, DomainError
 from .host_jobs import HostJobs
@@ -127,7 +130,33 @@ def source_action_notice(notice):
         'message': 'Input required: check/update Garmin key in Connections'}), file=sys.stderr, flush=True)
 
 
+@contextmanager
+def _graceful_sigterm():
+    """Unwind the host lifecycle on service-manager termination.
+
+    shutdown() cannot run in the serve_forever thread. Raising the same control
+    exception as Ctrl-C lets the existing server/worker/runtime cleanup run.
+    Embedded callers outside the main thread retain their own signal policy.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.getsignal(signal.SIGTERM)
+    def terminate(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def serve(args):
+    with _graceful_sigterm():
+        _serve(args)
+
+
+def _serve(args):
     database = Database(args.database, installation_id=args.installation_id)
     principal = Principal(args.installation_id, 'standalone-human', args.athlete_id)
     secret_store = PrivateSecretStore(args.database.parent / 'private-secrets', installation_id=args.installation_id)

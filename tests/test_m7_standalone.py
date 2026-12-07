@@ -3,6 +3,13 @@ from contextlib import redirect_stdout, redirect_stderr
 import io
 import json
 import sqlite3
+import os
+import queue
+import signal
+import socket
+import subprocess
+import sys
+import threading
 from contextlib import closing
 from pathlib import Path
 import tempfile
@@ -40,6 +47,65 @@ class StandaloneTests(unittest.TestCase):
         with patch.object(cli, 'make_http_server', return_value=server), patch.object(cli.HostJobs, 'start_worker', side_effect=AssertionError('Readonly worker')), patch.object(cli.PrivateSecretStore, 'resolve', side_effect=AssertionError('Readonly secret')), redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(['serve', '--database', str(self.path), '--readonly']), 0)
         server.server_close.assert_called_once()
+
+    def test_sigterm_unwinds_server_worker_and_writer_then_restores_handler(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(['init', '--database', str(self.path)]), 0)
+        server, worker = Mock(), Mock()
+        previous = signal.getsignal(signal.SIGTERM)
+        def terminate(**kwargs):
+            handler = signal.getsignal(signal.SIGTERM)
+            self.assertTrue(callable(handler))
+            self.assertIsNot(handler, previous)
+            handler(signal.SIGTERM, None)
+        server.serve_forever.side_effect = terminate
+        with patch.object(cli, 'make_http_server', return_value=server), patch.object(cli.HostJobs, 'start_worker', return_value=worker), redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(['serve', '--database', str(self.path)]), 0)
+        self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+        server.server_close.assert_called_once()
+        server.shutdown.assert_not_called()
+        worker.join.assert_called_once_with(timeout=6)
+        # Reacquisition must work now, without waiting for the 120-second lease.
+        with cli.HostRuntime(Database(self.path)) as runtime:
+            self.assertIsNotNone(runtime.lease)
+
+    def test_sigterm_policy_is_restored_on_startup_failure(self):
+        previous = signal.getsignal(signal.SIGTERM)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(['serve', '--database', str(self.path)]), 2)
+        self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows terminate() does not deliver POSIX SIGTERM')
+    def test_posix_sigterm_subprocess_allows_immediate_same_workspace_restart(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(['init', '--database', str(self.path)]), 0)
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        command = [sys.executable, '-B', '-m', 'multisport_coach', 'serve', '--database', str(self.path), '--port', str(port)]
+        def start():
+            process = subprocess.Popen(command, cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+            ready = queue.Queue()
+            threading.Thread(target=lambda: ready.put(process.stdout.readline()), daemon=True).start()
+            try:
+                line = ready.get(timeout=10)
+            except queue.Empty:
+                process.kill()
+                process.communicate(timeout=5)
+                self.fail('Synthetic host did not become ready within 10 seconds')
+            self.assertTrue(line, 'Synthetic host exited before serving')
+            self.assertEqual(json.loads(line)['status'], 'serving')
+            return process
+        first = start()
+        first.terminate()
+        _, errors = first.communicate(timeout=10)
+        self.assertEqual(first.returncode, 0, errors)
+        # Same port and database establish listener closure plus writer release.
+        second = start()
+        second.terminate()
+        _, errors = second.communicate(timeout=10)
+        self.assertEqual(second.returncode, 0, errors)
 
     def test_effect_transport_disables_environment_and_retries(self):
         session = Mock()
