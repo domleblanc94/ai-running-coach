@@ -313,6 +313,26 @@ class HTTPRouter:
                 return self._response({'ok':True, 'value':self.secret_store.write(session.principal, data['slot'], data['value'])})
             if path == '/api/settings/credential/delete' and self.secret_store is not None and set(data) == {'slot'}:
                 return self._response({'ok':True, 'value':self.secret_store.delete(session.principal, data['slot'])})
+            if path == '/api/provider/connect' and self.jobs is not None and self.secret_store is not None:
+                if (set(data) != {'configuration', 'mode', 'expected_revision'} or not isinstance(data['configuration'], dict)
+                    or not isinstance(data['mode'], str) or data['mode'] not in {'advanced', 'low_token'}
+                    or type(data['expected_revision']) is not int or data['expected_revision'] < 0):
+                    return self._response(_error('invalid_input'), 400)
+                from .coaching_provider import ProviderConfiguration
+                configuration = ProviderConfiguration(**data['configuration'])
+                slot = 'provider.' + configuration.provider
+                if not self.secret_store.status(session.principal)[slot]['configured']:
+                    return self._response({'ok': False, 'status': 'not_ready', 'error': {
+                        'code': 'provider_credential_required',
+                        'message': 'No saved key for the selected provider. Add its API key in Connections.'}}, 409)
+                # Derive this human tenant's selected slot without resolving a key.
+                # Configuration saving enforces its provider binding and revision.
+                reference = self.secret_store.reference(session.principal, slot)
+                saved = self.jobs.configure(session.principal, {'provider': {
+                    'configuration': data['configuration'], 'secret_ref': reference},
+                    'mode': data['mode']}, data['expected_revision'])
+                return self._response({'ok': True, 'value': {'provider': configuration.provider,
+                    'configured': True, 'revision': saved['revision']}})
             if path == '/api/source/connect' and self.jobs is not None and set(data) <= {'region','account_id','start_date','end_date','expected_revision','confirm_rotation'}:
                 return self._response(self.jobs.connect_source(session.principal, **data))
             if path == '/api/settings/source-bind' and self.jobs is not None and set(data) == {'account_id'}:

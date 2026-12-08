@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "release": "2.0.0rc1",
+  "release": "2.0.0rc2",
   "license_status": "selected",
   "files": [
     {
@@ -25,7 +25,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "40854ff7b7bba105b41e31c558ad0ad9367aa006cc38fe94574eac6abe89696d"
+      "sha256": "14ea2cecc8e0f246c17d8a7a52d607f1e7d5e9136190e28ab347f283db178aad"
     },
     {
       "path": "activity_details.py",
@@ -329,7 +329,7 @@
     },
     {
       "path": "multisport_coach/host_transport.py",
-      "sha256": "bfe112a8556db3977d50b811a6aa2bb7964e268b2294d5c93a43da5ce33fc242"
+      "sha256": "4cf46f294098b3ca04285e9ac6c51e409a808e2576fc792c47f2d88a45902530"
     },
     {
       "path": "multisport_coach/host_views.py",
@@ -457,7 +457,7 @@
     },
     {
       "path": "multisport_coach/web_assets/app.js",
-      "sha256": "10895b4a710cfa9f474509055f4ff69b05bd0e4a7f1f0b9322f58b1f4536304a"
+      "sha256": "28ddb76f8fd5a1b984f969bcfdcf417697577d8039af081c87ed4a52fab48ed4"
     },
     {
       "path": "multisport_coach/web_assets/course-map.js",
@@ -497,7 +497,7 @@
     },
     {
       "path": "prepare_release.py",
-      "sha256": "114f02f7a1e97db7d13bd45d33c3cbf8eac42c1117b78018167a23b035e15457"
+      "sha256": "56328958bcadb06f90b76c6285a6e30139e203e9f83952b37d1bd000bece95d2"
     },
     {
       "path": "publish_if_ready.py",
@@ -505,7 +505,7 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "0eb9bedc4df98cb818e6a76b8106a5bb25113eabfeaa05f46869cf6dc3815fa3"
+      "sha256": "c5868e28b0db47eee19043d0039dc746955d777fa20723b2bb53706ef27c09c7"
     },
     {
       "path": "race_elevation.py",
@@ -738,6 +738,14 @@
     {
       "path": "tests/test_m7_optional_maps.py",
       "sha256": "d3620cef8b0de3e718b4f724a51bd7b314f52f13770f326cb01dead7feeedb13"
+    },
+    {
+      "path": "tests/test_m7_provider_connection.py",
+      "sha256": "5848390817294b2ff5fc5da28fa31c9636da25878c1da94c727e79b1e702dda2"
+    },
+    {
+      "path": "tests/test_m7_provider_connection_ui.py",
+      "sha256": "0dc2e0480275f0b27e26200c16c4412b9f6d5b251ac05d99d22ad54487965cc4"
     },
     {
       "path": "tests/test_m7_standalone.py",
