@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .application import CoachService
-from .coaching_provider import CoachingProvider, ProviderConfiguration
+from .coaching_provider import CoachingProvider, ProviderConfiguration, provider_input_budget
 from .coaching_service import ReviewWorker
 from .domain import Principal
 from .elevation_worker import RaceElevationWorker
@@ -374,8 +374,17 @@ class HostJobs:
             if required:
                 raise StorageError('not_ready', {'reason': 'host_provider_configuration_required'})
             return service
-        service.configure_coaching(provider_identity=ProviderConfiguration(**provider['configuration']).identity,
+        from .coaching_contracts import SYSTEM_INSTRUCTION, REVIEW_JSON_SCHEMA
+        configuration = ProviderConfiguration(**provider['configuration'])
+        encoded_counter = None
+        if callable(self.provider_token_counter):
+            encoded_counter = lambda prompt, policy: provider_input_budget(configuration,
+                messages=[{'role': 'user', 'content': prompt}], system_instruction=SYSTEM_INSTRUCTION,
+                response_schema=REVIEW_JSON_SCHEMA, max_output_tokens=policy.max_output_tokens,
+                token_counter=self.provider_token_counter)
+        service.configure_coaching(provider_identity=configuration.identity,
             token_counter=self.evidence_token_counter, estimator_version=self.estimator_version,
+            encoded_budget_counter=encoded_counter,
             run_id='review-run-' + uuid.uuid4().hex,
             run_timeout_seconds=saved['review_seconds'])
         return service

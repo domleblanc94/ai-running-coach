@@ -6,10 +6,11 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from .domain import DomainError, require, text
 from .profile_contracts import workspace_readiness
+from .coaching_provider import EncodedInputBudget
 from .coaching_contracts import (ModePolicy, canonical, seal_snapshot, validate_snapshot, COMPILER_VERSION, PROMPT_VERSION, REVIEW_SCHEMA_VERSION, VALIDATOR_VERSION, POLICY_VERSION, SYSTEM_INSTRUCTION, REVIEW_JSON_SCHEMA)
 
 
-TRAINING_COMPILER_VERSION = "evidence-5-race-distance-scope"
+TRAINING_COMPILER_VERSION = "evidence-6-race-distance-wire-budget"
 
 
 def compiler_policy_eligible(snapshot):
@@ -22,11 +23,13 @@ def require_current_training_policy(snapshot):
 
 
 class EvidenceCompiler:
-    def __init__(self, service, *, token_counter, estimator_version):
+    def __init__(self, service, *, token_counter, estimator_version, encoded_budget_counter=None):
         self.service = service
         require(callable(token_counter), "Trusted token estimator is required")
         text(estimator_version, "estimator version", 128)
         self.token_counter, self.estimator_version = token_counter, estimator_version
+        require(encoded_budget_counter is None or callable(encoded_budget_counter), "Trusted encoded budget counter is required")
+        self.encoded_budget_counter = encoded_budget_counter
 
     @staticmethod
     def prompt(snapshot):
@@ -161,7 +164,19 @@ class EvidenceCompiler:
                 estimate = self.token_counter(body) + self.token_counter(overhead) + policy.overhead_tokens
                 require(type(estimate) is int and estimate >= 0, "Trusted estimator returned invalid count")
                 chars, size = len(body) + len(overhead), len(body.encode()) + len(overhead.encode())
-                if chars <= policy.max_input_chars and size <= policy.max_request_bytes and estimate <= policy.max_input_tokens:
+                provider_fits = True
+                if self.encoded_budget_counter is not None:
+                    try:
+                        encoded = self.encoded_budget_counter(body, policy)
+                        if not isinstance(encoded, EncodedInputBudget):
+                            raise ValueError('Invalid encoded budget result')
+                    except Exception:
+                        raise DomainError('not_ready', 'Review input could not be budgeted safely; no AI request was sent',
+                            {'reason': 'provider_preflight_rejected'}) from None
+                    chars, size = max(chars, encoded.input_chars), max(size, encoded.input_bytes)
+                    estimate = max(estimate, encoded.estimated_input_tokens)
+                    provider_fits = encoded.provider_fits
+                if provider_fits and chars <= policy.max_input_chars and size <= policy.max_request_bytes and estimate <= policy.max_input_tokens:
                     snapshot["budget"].update(input_chars=chars, input_bytes=size, estimated_input_tokens=estimate)
                     break
                 prescriptions = snapshot["optional"]["session_prescriptions"]
@@ -185,7 +200,7 @@ class EvidenceCompiler:
                     prescriptions.pop()
                     snapshot["selection"]["omitted_session_prescriptions"] += 1
                 else:
-                    raise DomainError("not_ready", "Mandatory current intent/reports/constraints exceed configured input bounds; no dispatch admitted")
+                    raise DomainError("not_ready", "Mandatory current intent/reports/constraints exceed configured input bounds; no dispatch admitted", {"reason": "review_mandatory_input_exceeded"})
                 snapshot["selection"]["selected_session_prescriptions"] = len(prescriptions)
                 snapshot["selection"]["selected_report_history"] = len(snapshot["optional"]["report_history"])
                 snapshot["selection"]["selected_activities"] = len(snapshot["optional"]["activities"])

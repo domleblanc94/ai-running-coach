@@ -143,6 +143,82 @@ class TokenEstimate:
             raise ValueError("Invalid configured provider token estimate")
 
 
+class ProviderPreflightError(ValueError):
+    """Only fixed reason codes may cross the sanitized worker status boundary."""
+    MESSAGES = {
+        'encoded_input_budget_exceeded': 'Prepared encoded input token limit exceeded',
+        'provider_context_budget_exceeded': 'Prepared model context window exceeded',
+        'encoded_request_bytes_exceeded': 'Prepared serialized request byte limit exceeded',
+        'input_character_budget_exceeded': 'Prepared input character limit exceeded',
+        'provider_configuration_changed': 'Prepared provider configuration changed',
+        'captured_policy_stale': 'Captured prompt/schema policy is obsolete',
+        'review_deadline_expired': 'Prepared overall deadline expired',
+    }
+    def __init__(self, code):
+        if code not in self.MESSAGES:
+            raise ValueError('Unknown provider preflight reason')
+        self.code = code
+        super().__init__(self.MESSAGES[code])
+
+
+@dataclass(frozen=True)
+class EncodedInputBudget:
+    input_chars: int
+    input_bytes: int
+    estimated_input_tokens: int
+    provider_fits: bool
+
+    def __post_init__(self):
+        if any(type(value) is not int or value < 0 for value in (self.input_chars, self.input_bytes, self.estimated_input_tokens)) or type(self.provider_fits) is not bool:
+            raise ValueError('Invalid encoded input budget')
+
+
+def _format_provider_payload(configuration, messages, system_instruction, response_schema_json, max_output_tokens):
+    """Pure shared wire formatter; no credentials, clients, clocks or dispatch."""
+    system = system_instruction
+    json_mode = bool(response_schema_json)
+    if json_mode:
+        schema = json.loads(response_schema_json)
+        if not isinstance(schema, dict):
+            raise ValueError("Response schema must be an object")
+        system += "\nReturn only a JSON object, without Markdown fences.\nResponse JSON schema:\n" + response_schema_json
+    if configuration.provider == "gemini":
+        generation = {"maxOutputTokens": max_output_tokens}
+        if json_mode:
+            generation["responseMimeType"] = "application/json"
+        payload = {"contents": [{"role": "model" if message["role"] == "assistant" else "user", "parts": [{"text": message["content"]}]} for message in messages], "generationConfig": generation}
+        if system:
+            payload["systemInstruction"] = {"parts": [{"text": system}]}
+        path = "/models/" + quote(configuration.model.removeprefix("models/"), safe="-._") + ":generateContent"
+    elif configuration.provider == "openai":
+        payload = {"model": configuration.model, "messages": ([{"role": "system", "content": system}] if system else []) + messages,
+                   configuration.token_parameter: max_output_tokens}
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        path = "/chat/completions"
+    else:
+        payload = {"model": configuration.model, "messages": messages, "max_tokens": max_output_tokens}
+        if system:
+            payload["system"] = system
+        path = "/messages"
+    body = _json(payload).encode()
+    return path, body, len(system) + sum(len(message["content"]) for message in messages)
+
+
+def provider_input_budget(configuration, *, messages, system_instruction, response_schema,
+                          max_output_tokens, token_counter):
+    """Count the actual encoded payload before optional evidence is admitted."""
+    _, body, chars = _format_provider_payload(configuration, messages, system_instruction,
+        _json(response_schema) if response_schema is not None else '', max_output_tokens)
+    estimate = token_counter(json.loads(body))
+    if not isinstance(estimate, TokenEstimate):
+        raise ValueError('Token counter must return explicit method/version/uncertainty')
+    fits = (len(body) <= configuration.max_request_bytes
+        and max_output_tokens <= configuration.max_output_tokens
+        and estimate.tokens + max_output_tokens <= configuration.context_window_tokens)
+    return EncodedInputBudget(chars, len(body), estimate.tokens, fits)
+
+
 class CoachingProvider:
     def __init__(self, configuration, *, secret, transport, token_counter, clock=time.time):
         if not isinstance(configuration, ProviderConfiguration) or not callable(secret):
@@ -169,7 +245,10 @@ class CoachingProvider:
                                   system_instruction, _json(response_schema) if response_schema is not None else "",
                                   max_output_tokens, deadline, input_character_limit, input_token_count, input_token_limit)
         _, body = self.encode(request, _uncounted=True)
-        estimate = self.token_counter(json.loads(body))
+        try:
+            estimate = self.token_counter(json.loads(body))
+        except Exception:
+            raise ValueError("Provider token estimation failed") from None
         if not isinstance(estimate, TokenEstimate):
             raise ValueError("Token counter must return explicit method/version/uncertainty")
         request = replace(request, encoded_input_token_count=estimate.tokens, estimator_method=estimate.method,
@@ -181,7 +260,7 @@ class CoachingProvider:
     def encode(self, request, *, _uncounted=False):
         cfg = self.configuration
         if not isinstance(request, PreparedRequest) or request.config_hash != cfg.identity["config_hash"]:
-            raise ValueError("Prepared provider configuration changed")
+            raise ProviderPreflightError('provider_configuration_changed')
         if not isinstance(request.messages, tuple) or not request.messages or not all(isinstance(message, ProviderMessage) for message in request.messages):
             raise ValueError("Invalid immutable prepared conversation")
         if not isinstance(request.system_instruction, str) or not isinstance(request.response_schema_json, str):
@@ -195,44 +274,21 @@ class CoachingProvider:
             raise ValueError("Prepared output token limit exceeded")
         _positive(request.deadline, "absolute deadline")
         if request.deadline <= self.clock():
-            raise ValueError("Prepared overall deadline expired")
-        system = request.system_instruction
-        json_mode = bool(request.response_schema_json)
-        if json_mode:
-            schema = json.loads(request.response_schema_json)
-            if not isinstance(schema, dict):
-                raise ValueError("Response schema must be an object")
-            system += "\nReturn only a JSON object, without Markdown fences.\nResponse JSON schema:\n" + request.response_schema_json
-        if len(system) + sum(len(message.content) for message in request.messages) > request.input_character_limit:
-            raise ValueError("Prepared input character limit exceeded")
-        messages = [{"role": message.role, "content": message.content} for message in request.messages]
-        if cfg.provider == "gemini":
-            generation = {"maxOutputTokens": request.max_output_tokens}
-            if json_mode:
-                generation["responseMimeType"] = "application/json"
-            payload = {"contents": [{"role": "model" if message["role"] == "assistant" else "user", "parts": [{"text": message["content"]}]} for message in messages], "generationConfig": generation}
-            if system:
-                payload["systemInstruction"] = {"parts": [{"text": system}]}
-            path = "/models/" + quote(cfg.model.removeprefix("models/"), safe="-._") + ":generateContent"
-        elif cfg.provider == "openai":
-            payload = {"model": cfg.model, "messages": ([{"role": "system", "content": system}] if system else []) + messages,
-                       cfg.token_parameter: request.max_output_tokens}
-            if json_mode:
-                payload["response_format"] = {"type": "json_object"}
-            path = "/chat/completions"
-        else:
-            payload = {"model": cfg.model, "messages": messages, "max_tokens": request.max_output_tokens}
-            if system:
-                payload["system"] = system
-            path = "/messages"
-        body = _json(payload).encode()
+            raise ProviderPreflightError('review_deadline_expired')
+        path, body, chars = _format_provider_payload(cfg,
+            [{"role": message.role, "content": message.content} for message in request.messages],
+            request.system_instruction, request.response_schema_json, request.max_output_tokens)
+        if chars > request.input_character_limit:
+            raise ProviderPreflightError('input_character_budget_exceeded')
         if len(body) > cfg.max_request_bytes:
-            raise ValueError("Prepared serialized request byte limit exceeded")
+            raise ProviderPreflightError('encoded_request_bytes_exceeded')
         if not _uncounted:
-            if (type(request.encoded_input_token_count) is not int or request.encoded_input_token_count < 0
-                    or request.encoded_input_token_count > request.input_token_limit
-                    or request.encoded_input_token_count + request.max_output_tokens > cfg.context_window_tokens):
-                raise ValueError("Prepared model context window exceeded")
+            if type(request.encoded_input_token_count) is not int or request.encoded_input_token_count < 0:
+                raise ValueError("Invalid prepared encoded input count")
+            if request.encoded_input_token_count > request.input_token_limit:
+                raise ProviderPreflightError('encoded_input_budget_exceeded')
+            if request.encoded_input_token_count + request.max_output_tokens > cfg.context_window_tokens:
+                raise ProviderPreflightError('provider_context_budget_exceeded')
             if request.encoded_payload_hash != hashlib.sha256(body).hexdigest():
                 raise ValueError("Prepared payload changed after token accounting")
             TokenEstimate(request.encoded_input_token_count, request.estimator_method, request.estimator_version, request.estimator_uncertainty)

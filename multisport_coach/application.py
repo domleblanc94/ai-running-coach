@@ -410,7 +410,7 @@ class CoachService:
             return self._bounded({"ok": True, "status": "read", "value": value, "revisions": self._result_vector(tx, principal, value), "as_of": self.clock(), "coverage": {"limit_per_kind": limit, "counts": {name: tx.count(name, principal.athlete_id) for name in sorted(MATERIAL_KINDS)}}, "warnings": self._schedule_warnings(tx, principal)})
 
 
-    def configure_coaching(self, *, repository=None, provider_identity, token_counter, estimator_version, run_id, run_timeout_seconds=300):
+    def configure_coaching(self, *, repository=None, provider_identity, token_counter, estimator_version, run_id, run_timeout_seconds=300, encoded_budget_counter=None):
         """Trusted host dependency injection; never callable through a command payload."""
         from .evidence import EvidenceCompiler
         from .storage.coaching_repository import CoachingRepository
@@ -418,7 +418,7 @@ class CoachService:
         require(type(run_timeout_seconds) is int and 0 < run_timeout_seconds <= 3600, "Invalid trusted review deadline")
         self.coaching_repository = repository or CoachingRepository(self.database)
         self.coaching_configuration = {"provider_identity": provider_identity, "run_id": run_id, "run_timeout_seconds": run_timeout_seconds}
-        self.evidence_compiler = EvidenceCompiler(self, token_counter=token_counter, estimator_version=estimator_version)
+        self.evidence_compiler = EvidenceCompiler(self, token_counter=token_counter, estimator_version=estimator_version, encoded_budget_counter=encoded_budget_counter)
         return self
 
     def _coaching_repo(self):

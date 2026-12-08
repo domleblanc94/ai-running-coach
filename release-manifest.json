@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "release": "2.0.0rc2",
+  "release": "2.0.0rc3",
   "license_status": "selected",
   "files": [
     {
@@ -25,7 +25,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "14ea2cecc8e0f246c17d8a7a52d607f1e7d5e9136190e28ab347f283db178aad"
+      "sha256": "4cb48982c5c3e06bee238b0a93541501e38a6d7865184301c64c43e6098f3976"
     },
     {
       "path": "activity_details.py",
@@ -253,7 +253,7 @@
     },
     {
       "path": "multisport_coach/application.py",
-      "sha256": "9b98d6f7f39e87e85aeb7f8042279648bc8317ff0deecef1f3c3fd45c25d9c8a"
+      "sha256": "d28487f33c6d0822dbca2b0af1548599eaf18580cde2056d8959c2c771e2b3bf"
     },
     {
       "path": "multisport_coach/backup.py",
@@ -277,11 +277,11 @@
     },
     {
       "path": "multisport_coach/coaching_provider.py",
-      "sha256": "1b0526901146ce2c6ebc80e9b8ac4d96c6f74f2508d52510934863130c685c95"
+      "sha256": "b9328ebdf4409d9317eaed8082f71f51d3514cb82a058306265da5c5cc1d3a8f"
     },
     {
       "path": "multisport_coach/coaching_service.py",
-      "sha256": "08354c70604084c29447bf3832037870812b976effe92ec84d6df0e76723fc7b"
+      "sha256": "fbfed8a3a8c6cc68e6b78a0662f19947c3da63a799b27af918c3025e36f96244"
     },
     {
       "path": "multisport_coach/detail_queries.py",
@@ -297,7 +297,7 @@
     },
     {
       "path": "multisport_coach/evidence.py",
-      "sha256": "e995bf3550bd958ac05299856f284b1edd1e4a7746bfd593b75c08f284678841"
+      "sha256": "678ee45f117626802c8b476d5bf236cf61564e4a57c3c90049b32aeac7a3e2e8"
     },
     {
       "path": "multisport_coach/export_service.py",
@@ -309,7 +309,7 @@
     },
     {
       "path": "multisport_coach/host_jobs.py",
-      "sha256": "3d858bf738f6c8cb1ba4d5dc0dfab8e473415ddf46f2913e6f44c118043f78d1"
+      "sha256": "cc3e527ddea6e3e2d7bbdbf5c8f6bf5ecb8dbcb61cc5f5f949693413d90029f8"
     },
     {
       "path": "multisport_coach/host_queries.py",
@@ -457,7 +457,7 @@
     },
     {
       "path": "multisport_coach/web_assets/app.js",
-      "sha256": "28ddb76f8fd5a1b984f969bcfdcf417697577d8039af081c87ed4a52fab48ed4"
+      "sha256": "88df23c4c09176e9ea451cb391b121ddcf4ecf486efdcb2a97ad6fe335c6a07e"
     },
     {
       "path": "multisport_coach/web_assets/course-map.js",
@@ -497,7 +497,7 @@
     },
     {
       "path": "prepare_release.py",
-      "sha256": "56328958bcadb06f90b76c6285a6e30139e203e9f83952b37d1bd000bece95d2"
+      "sha256": "13c3483e262e22e1ac381d1ad614158457c27fdef205d35899e8a8ae27d9ec76"
     },
     {
       "path": "publish_if_ready.py",
@@ -505,7 +505,7 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "c5868e28b0db47eee19043d0039dc746955d777fa20723b2bb53706ef27c09c7"
+      "sha256": "25cc63d9b5e303c4e00316ae0a69c617c56f7ca5e765893494df1ab631f2d8a2"
     },
     {
       "path": "race_elevation.py",
@@ -716,6 +716,10 @@
       "sha256": "2e0592fd8f81b4d2e7c15f3b02a905ff541dab18756d130aaba2c36691052e6f"
     },
     {
+      "path": "tests/test_m7_encoded_budget.py",
+      "sha256": "b16cbb9501644cae151f3f68682a57f1b0e55a7bdaa14a7b11efdda9c267e484"
+    },
+    {
       "path": "tests/test_m7_host_jobs.py",
       "sha256": "f49de04c7fd61e1a2b3910154bdbe0377058e547f8ed2e085a0b98daa0d7ff39"
     },
@@ -738,6 +742,10 @@
     {
       "path": "tests/test_m7_optional_maps.py",
       "sha256": "d3620cef8b0de3e718b4f724a51bd7b314f52f13770f326cb01dead7feeedb13"
+    },
+    {
+      "path": "tests/test_m7_preflight_ui.py",
+      "sha256": "4adc96853963ed433a2d7ac7c4c34eb63f8d084b1019ce75d71c710822445ad7"
     },
     {
       "path": "tests/test_m7_provider_connection.py",

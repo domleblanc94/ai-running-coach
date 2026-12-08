@@ -9,7 +9,7 @@ from .coaching_contracts import (ModePolicy, REVIEW_JSON_SCHEMA, SYSTEM_INSTRUCT
                                  VALIDATOR_VERSION, PROMPT_VERSION, REVIEW_SCHEMA_VERSION, validate_snapshot)
 from .domain import Principal, DomainError
 from .storage import StorageError
-from .coaching_provider import ProviderOutcome
+from .coaching_provider import ProviderOutcome, ProviderPreflightError
 
 
 class ReviewWorker:
@@ -35,9 +35,9 @@ class ReviewWorker:
     def _prepare(self, snapshot, deadline):
         snapshot = validate_snapshot(snapshot)
         if snapshot["provider_identity"] != self.provider.configuration.identity:
-            raise ValueError("Captured provider configuration differs")
+            raise ProviderPreflightError('provider_configuration_changed')
         if snapshot["versions"].get("prompt") != PROMPT_VERSION or snapshot["versions"].get("review_schema") != REVIEW_SCHEMA_VERSION:
-            raise ValueError("Captured prompt/schema requires an explicitly supported version")
+            raise ProviderPreflightError('captured_policy_stale')
         budget = snapshot["budget"]
         policy_values = budget.get("policy", budget)
         policy = ModePolicy(**{key: policy_values[key] for key in ModePolicy.__dataclass_fields__})
@@ -81,9 +81,10 @@ class ReviewWorker:
             return {"status": "not_ready", "job_id": job_id, "code": "workspace_lease_coverage"}
         try:
             prepared = self._prepare(snapshot, job["deadline"])
-        except (ValueError, TypeError, KeyError, DomainError):
-            self.repository.mark_preflight_failure(self.lease, job_id, "provider_preflight_rejected", now=self.clock())
-            return {"status": "blocked_input", "job_id": job_id, "code": "provider_preflight_rejected"}
+        except (ValueError, TypeError, KeyError, DomainError) as error:
+            code = error.code if isinstance(error, ProviderPreflightError) and error.code in ProviderPreflightError.MESSAGES else "provider_preflight_rejected"
+            self.repository.mark_preflight_failure(self.lease, job_id, code, now=self.clock())
+            return {"status": "blocked_input", "job_id": job_id, "code": code}
         try:
             attempt = self.repository.reserve_attempt(self.lease, job_id, now=self.clock())
         except StorageError as error:
