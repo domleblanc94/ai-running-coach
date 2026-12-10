@@ -24,6 +24,8 @@ def dashboard(service, principal, *, from_date=None, through_date=None):
         report_ids = [row[0] for row in tx.connection.execute("SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='report' AND e.athlete_id=? AND (json_extract(r.payload,'$.date')>=? OR json_extract(r.payload,'$.status')='active') ORDER BY json_extract(r.payload,'$.date') DESC,e.id LIMIT 51", (principal.athlete_id, (date.fromisoformat(today)-timedelta(days=30)).isoformat()))]
         proposal_ids = [row[0] for row in tx.connection.execute("SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='proposal' AND e.athlete_id=? AND json_extract(r.payload,'$.state')='pending' ORDER BY e.id DESC LIMIT 21", (principal.athlete_id,))]
         rows.update(plan=plans, session=sessions, report=[tx.get("report", identity) for identity in report_ids[:50]], proposal=[tx.get("proposal", identity) for identity in proposal_ids[:20]])
+        applied_ids = [row[0] for row in tx.connection.execute("SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='proposal' AND e.athlete_id=? AND json_extract(r.payload,'$.state')='applied' AND json_extract(r.payload,'$.origin')='mcp_auto_apply' ORDER BY r.created_at DESC,e.id DESC LIMIT 5", (principal.athlete_id,))]
+        rows["mcp_applications"] = [tx.get("proposal", identity) for identity in applied_ids]
         revisions = service._result_vector(tx, principal, rows)
     activities = recent_activities(service, principal, limit=30)
     rows["activity"] = activities["value"]["items"]

@@ -145,6 +145,37 @@ class CoachService:
             return tx.get("outcome", entity_id)
         return tx.put(kind, entity_id, principal.athlete_id, data, expected[key])
 
+    def mcp_approval_policy(self, tx, principal):
+        from .host_config import HostConfiguration
+        require(principal.installation_id == self.database.installation_id, "Wrong installation")
+        settings = tx.get("host_configuration", HostConfiguration(self.database)._id(principal.athlete_id))
+        return {"enabled": bool(settings and settings["payload"].get("mcp_auto_apply") is True),
+            "configuration_revision": settings["revision"] if settings else 0,
+            "scope": "new_mcp_future_unperformed_plan_session_proposals", "existing_pending": "human_apply"}
+
+    def _mcp_auto_apply_eligible(self, tx, principal, changes):
+        # Generic manual proposals can contain athlete facts and historical
+        # corrections. Human opt-in only delegates future unperformed training.
+        if any(item["kind"] not in {"plan", "session"} for item in changes):
+            return False
+        if self._training_repo().has_reconciliation_issues(tx, principal.athlete_id):
+            return False
+        today = self._today(tx, principal)
+        for item in changes:
+            if item["kind"] == "plan":
+                if tx.get("plan", item["id"]) is None and any(phase["start_date"] <= today for phase in item["data"].get("phases", [])):
+                    return False
+                continue
+            existing = tx.get("session", item["id"])
+            if item["data"]["date"] <= today:
+                return False
+            if existing and (existing["payload"]["date"] <= today or existing["payload"]["plan_id"] != item["data"]["plan_id"]):
+                return False
+            outcome = self._training_repo().effective(tx, principal.athlete_id, item["id"]) if existing else None
+            if outcome and outcome["completion"] != "unconfirmed":
+                return False
+        return True
+
     def _today(self, tx, principal):
         from zoneinfo import ZoneInfo
         profiles = tx.list("profile", principal.athlete_id, limit=1)
@@ -302,7 +333,23 @@ class CoachService:
             finally:
                 tx.connection.execute("ROLLBACK TO candidate_preview")
                 tx.connection.execute("RELEASE candidate_preview")
-            return tx.put("proposal", payload["id"], principal.athlete_id, candidate, 0), "awaiting_review"
+            # Only this newly submitted, validated MCP training candidate can use
+            # human opt-in. Replays return their original receipt; old pending
+            # proposals and explicit Apply remain outside this path.
+            policy = self.mcp_approval_policy(tx, principal)
+            auto_apply = (principal.role == "mcp" and getattr(self, "mcp_auto_apply_capable", False) is True and policy["enabled"]
+                and self._mcp_auto_apply_eligible(tx, principal, payload["changes"]))
+            if auto_apply:
+                candidate["origin"] = "mcp_auto_apply"
+                candidate["approval"] = {"policy": "mcp_auto_apply", "configuration_revision": policy["configuration_revision"],
+                    "actor_id": principal.actor_id, "approved_at": self.clock()}
+            proposal = tx.put("proposal", payload["id"], principal.athlete_id, candidate, 0)
+            if auto_apply:
+                value, status = self._dispatch(tx, principal, "apply_proposal", {"proposal_id": proposal["id"]},
+                    dict(expected, **{"proposal:" + proposal["id"]: proposal["revision"]}))
+                value["application"] = "mcp_auto_approved"
+                return value, status
+            return proposal, "awaiting_review"
         fields(payload, {"proposal_id"}, {"proposal_id"})
         proposal = self._owned(tx, principal, "proposal", payload["proposal_id"])
         require(f"proposal:{proposal['id']}" in expected, "Proposal revision required")
@@ -385,6 +432,7 @@ class CoachService:
                 offset = cursor["offset"]
             if operation == "context":
                 value = {name: tx.list(name, principal.athlete_id, limit=limit) for name in ("profile", "availability", "goal", "event", "plan", "session", "report", "outcome")}
+                value["mcp_approval_policy"] = self.mcp_approval_policy(tx, principal)
                 value["activities"] = [self._activity(row) for row in tx.list("activity", principal.athlete_id, limit=limit) if self._trusted_activity(row)]
             elif operation == "get":
                 require(kind in KINDS | {"proposal", "activity"}, "Unsupported query kind")
@@ -410,14 +458,15 @@ class CoachService:
             return self._bounded({"ok": True, "status": "read", "value": value, "revisions": self._result_vector(tx, principal, value), "as_of": self.clock(), "coverage": {"limit_per_kind": limit, "counts": {name: tx.count(name, principal.athlete_id) for name in sorted(MATERIAL_KINDS)}}, "warnings": self._schedule_warnings(tx, principal)})
 
 
-    def configure_coaching(self, *, repository=None, provider_identity, token_counter, estimator_version, run_id, run_timeout_seconds=300, encoded_budget_counter=None):
+    def configure_coaching(self, *, repository=None, provider_identity, token_counter, estimator_version, run_id, run_timeout_seconds=300, encoded_budget_counter=None, capture_mode=None):
         """Trusted host dependency injection; never callable through a command payload."""
         from .evidence import EvidenceCompiler
         from .storage.coaching_repository import CoachingRepository
         text(run_id, "trusted run ID", 128)
         require(type(run_timeout_seconds) is int and 0 < run_timeout_seconds <= 3600, "Invalid trusted review deadline")
+        require(capture_mode in {None, "advanced", "low_token"}, "Invalid trusted capture mode")
         self.coaching_repository = repository or CoachingRepository(self.database)
-        self.coaching_configuration = {"provider_identity": provider_identity, "run_id": run_id, "run_timeout_seconds": run_timeout_seconds}
+        self.coaching_configuration = {"provider_identity": provider_identity, "run_id": run_id, "run_timeout_seconds": run_timeout_seconds, "capture_mode": capture_mode}
         self.evidence_compiler = EvidenceCompiler(self, token_counter=token_counter, estimator_version=estimator_version, encoded_budget_counter=encoded_budget_counter)
         return self
 
@@ -464,7 +513,7 @@ class CoachService:
         config = getattr(self, "coaching_configuration", None)
         if config is None:
             raise DomainError("not_ready", "Trusted coaching configuration is required")
-        snapshot = self.evidence_compiler.compile(principal, payload["question"], provider_identity=config["provider_identity"], event_id=payload.get("event_id"))
+        snapshot = self.evidence_compiler.compile(principal, payload["question"], provider_identity=config["provider_identity"], event_id=payload.get("event_id"), mode=config.get("capture_mode"))
         repository = self._coaching_repo()
         with self.database.transaction(self.lease) as tx:
             def action():

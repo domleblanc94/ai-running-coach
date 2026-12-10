@@ -1,6 +1,8 @@
 # AI Multisport Coach — canonical prerelease
 
-**2.0.0rc3** is the canonical major-version candidate. It is a prerelease under review; published package/image versions remain authoritative. Install or update manually after reviewing the candidate and verifying migration of your current installation.
+**2.0.0rc4** is the canonical major-version candidate. It is a prerelease under review; published package/image versions remain authoritative. Install or update manually after reviewing the candidate and verifying migration of your current installation.
+
+RC4 adds an explicit, default-off MCP auto-approval policy for new future plan/session proposals from capable desktop clients, a separate scheduled-review mode, and sanitized writer-failure diagnostics. Existing pending proposals and athlete settings remain manual; schedules and saved modes are preserved.
 
 Use one canonical host for saved training, activity details, feedback, race courses, budgets and proposal history. The standalone app and Home Assistant app compose the same core. A desktop MCP connector talks to the running host; it never opens a second database writer.
 

@@ -2,7 +2,9 @@
 
 The optional connector lets your existing chat assistant read saved coaching data, record feedback you explicitly report, and propose a training change. It makes no nested AI/provider requests. Your chat subscription or provider may have its own usage charges. Normal daily coaching and dashboards do not require MCP.
 
-A proposal does not change your plan. Review its exact before/after sessions in the coach app and select Apply or Reject. The connector exposes no approval tool. Profile, plan contents, revision and athlete date must still match when you approve; otherwise create a fresh proposal.
+Manual approval is the default. In the canonical app, a human can explicitly opt into automatic application of new MCP plan/session-only proposals for future, unperformed training in Connections. Existing pending proposals and changes to athlete facts, goals, race targets or history remain manual. All validation, revisions, availability limits and writer ownership still apply. No MCP tool can enable this policy or approve an existing proposal.
+
+With manual approval, a proposal does not change your plan. Review its exact before/after sessions in the coach app and select Apply or Reject. The connector exposes no approval tool. Profile, plan contents, revision and athlete date must still match when you approve; otherwise create a fresh proposal.
 
 ## Choose where the data lives
 

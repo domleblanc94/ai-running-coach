@@ -385,6 +385,7 @@ class HostJobs:
         service.configure_coaching(provider_identity=configuration.identity,
             token_counter=self.evidence_token_counter, estimator_version=self.estimator_version,
             encoded_budget_counter=encoded_counter,
+            capture_mode=saved.get('scheduled_mode') if principal.role == 'scheduler' else None,
             run_id='review-run-' + uuid.uuid4().hex,
             run_timeout_seconds=saved['review_seconds'])
         return service

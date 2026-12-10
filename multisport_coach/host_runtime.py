@@ -2,6 +2,8 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import math
+import logging
+import sqlite3
 import hashlib
 import os
 from pathlib import Path
@@ -61,6 +63,7 @@ class HostRuntime:
         self._thread = None
         self._stop = threading.Event()
         self._failed = threading.Event()
+        self.failure_code = None
         self._state_lock = threading.RLock()
         self._work_lock = threading.RLock()
         self._active = False
@@ -97,14 +100,28 @@ class HostRuntime:
                     self._owner_context = None
                 self.lease = None
 
+    def _mark_failed(self, stage, error):
+        # Whitelisted type/category only: exception messages, paths, SQL and
+        # adapter details must never reach logs or status.
+        code = getattr(error, 'code', None)
+        category = 'storage_' + code if isinstance(error, StorageError) and code in {'busy', 'not_ready', 'stale_revision', 'forbidden', 'unavailable'} else 'database_error' if isinstance(error, sqlite3.Error) else 'os_error' if isinstance(error, OSError) else 'runtime_error'
+        first_failure = not self._failed.is_set()
+        if first_failure:
+            self.failure_code = stage + '_' + category
+        self._failed.set()
+        self._stop.set()
+        if first_failure:
+            try:
+                logging.getLogger(__name__).error('Workspace runtime stopped: %s. Check prior ownership and restart the app; no automatic reacquisition.', self.failure_code)
+            except Exception:
+                pass  # A broken log handler must never prevent fail-closed flags.
+
     def _renew_loop(self):
         while not self._stop.wait(self.renew_interval):
             try:
                 self.renew()
-            except Exception:
-                # Never log exception text: a host adapter may include secrets.
-                self._failed.set()
-                self._stop.set()
+            except Exception as error:
+                self._mark_failed('lease_renewal', error)
                 return
 
     def renew(self):
@@ -121,9 +138,8 @@ class HostRuntime:
                         raise StorageError('busy', {'reason': 'host_ownership_lost'})
                 self.lease = Lease(old.owner, old.token, now + self.lease_ttl)
                 return self.lease
-            except Exception:
-                self._failed.set()
-                self._stop.set()
+            except Exception as error:
+                self._mark_failed('lease_renewal', error)
                 raise
 
     @staticmethod
@@ -182,16 +198,15 @@ class HostRuntime:
     def check_active(self, *, external=False):
         with self._state_lock:
             if not self._active or self._failed.is_set() or self._stop.is_set():
-                raise StorageError('not_ready', {'reason': 'host_inactive'})
+                raise StorageError('not_ready', {'reason': self.failure_code or 'host_inactive'})
             if external and (self.readonly or self._offline()):
                 raise StorageError('forbidden', {'reason': 'host_external_effects_disabled'})
             if not self.readonly:
                 try:
                     with self.database.read() as tx:
                         tx.check_lease(self.lease, self.clock())
-                except Exception:
-                    self._failed.set()
-                    self._stop.set()
+                except Exception as error:
+                    self._mark_failed('lease_check', error)
                     raise
 
     def query(self, callback):

@@ -14,7 +14,7 @@ def _text(value, maximum=256):
 
 
 def validate_configuration(value):
-    if not isinstance(value, dict) or set(value) - {'timezone', 'mode', 'scheduler_host', 'schedules', 'provider', 'source', 'elevation', 'question', 'review_seconds', 'scheduled_apply'}:
+    if not isinstance(value, dict) or set(value) - {'timezone', 'mode', 'scheduler_host', 'schedules', 'provider', 'source', 'elevation', 'question', 'review_seconds', 'scheduled_apply', 'mcp_auto_apply', 'scheduled_mode'}:
         raise StorageError('invalid_input')
     result = deepcopy(value)
     result.setdefault('timezone', 'UTC')
@@ -22,6 +22,10 @@ def validate_configuration(value):
     result.setdefault('schedules', {})
     result.setdefault('review_seconds', 55)
     result.setdefault('scheduled_apply', False)
+    result.setdefault('mcp_auto_apply', False)
+    result.setdefault('scheduled_mode', None)
+    if type(result['mcp_auto_apply']) is not bool or result['scheduled_mode'] not in {None, 'advanced', 'low_token'}:
+        raise StorageError('invalid_input')
     if type(result['scheduled_apply']) is not bool:
         raise StorageError('invalid_input')
     try:

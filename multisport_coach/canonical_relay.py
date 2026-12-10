@@ -19,20 +19,30 @@ QUERY_FIELDS = {
     'list_charts': {'limit','cursor'}, 'evaluate_chart': {'chart_id'},
 }
 KINDS = {'profile','availability','goal','event','plan','session','report','outcome','chart','proposal','activity'}
+AUTO_APPLY_CAPABILITY = 'mcp_scoped_auto_apply_v1'
 COMMANDS = {'upsert','confirm_outcome','move_session','swap_sessions','submit_proposal','save_chart'}
 
 
 def dispatch_bridge(runtime, principal, data):
     if not isinstance(principal, Principal) or principal.role != 'mcp':
         raise DomainError('forbidden', 'Dedicated MCP principal required')
-    if not isinstance(data, dict) or set(data) != {'kind','operation','data'}:
+    if not isinstance(data, dict) or not {'kind','operation','data'} <= set(data) or set(data) - {'kind','operation','data','client_capabilities'}:
         raise DomainError('invalid_input', 'Bounded canonical bridge request required')
     operation, payload = data['operation'], data['data']
+    capabilities = data.get('client_capabilities', [])
+    if capabilities not in ([], [AUTO_APPLY_CAPABILITY]) or ('client_capabilities' in data and (data['kind'] != 'command' or operation != 'submit_proposal')):
+        raise DomainError('invalid_input', 'Unsupported client capability')
     if data['kind']=='protocol' and operation=='negotiate':
         if payload!={'version':2}:
             raise DomainError('unsupported_version','Canonical bridge protocol v2 is required')
+        def read_policy(service):
+            with service.database.read() as tx:
+                return service.mcp_approval_policy(tx, principal)
+        policy = runtime.query(read_policy)
         return {'ok':True,'protocol':'canonical-coach','protocol_version':2,'command_api_version':1,
-            'authority':'mcp_saved_evidence_and_pending_proposals','human_apply_required':True}
+            'authority':'mcp_saved_evidence_and_scoped_proposals','human_apply_required':not policy['enabled'],
+            'human_apply_required_for_other_changes':True, 'mcp_approval_policy':policy,
+            'supported_client_capabilities':[AUTO_APPLY_CAPABILITY]}
     if data['kind'] == 'query':
         if operation not in QUERY_FIELDS or not isinstance(payload, dict) or set(payload) - QUERY_FIELDS[operation]:
             raise DomainError('forbidden', 'Saved query is unavailable')
@@ -53,7 +63,14 @@ def dispatch_bridge(runtime, principal, data):
         raise DomainError('invalid_input', 'Canonical command envelope required')
     if operation == 'upsert' and (not isinstance(payload.get('payload'),dict) or payload['payload'].get('kind') not in {'report','outcome'}):
         raise DomainError('forbidden', 'Only explicit athlete feedback can be saved')
-    return runtime.command(lambda svc: svc.execute(operation, payload, principal))
+    def command(service):
+        previous = getattr(service, 'mcp_auto_apply_capable', False)
+        service.mcp_auto_apply_capable = AUTO_APPLY_CAPABILITY in capabilities
+        try:
+            return service.execute(operation, payload, principal)
+        finally:
+            service.mcp_auto_apply_capable = previous
+    return runtime.command(command)
 
 
 class CanonicalRelay:
@@ -78,7 +95,10 @@ class CanonicalRelay:
         self.session.trust_env = False
 
     def _call(self, kind, operation, data):
-        body = json.dumps({'kind':kind,'operation':operation,'data':data},allow_nan=False,separators=(',',':')).encode()
+        request = {'kind':kind,'operation':operation,'data':data}
+        if kind == 'command' and operation == 'submit_proposal' and getattr(self, 'auto_apply_capable_host', False):
+            request['client_capabilities'] = [AUTO_APPLY_CAPABILITY]
+        body = json.dumps(request,allow_nan=False,separators=(',',':')).encode()
         if len(body) > MAX_BODY:
             raise DomainError('invalid_input','Bridge request exceeds byte bound')
         try:
@@ -109,6 +129,7 @@ class CanonicalRelay:
         value=self._call('protocol','negotiate',{'version':2})
         if value.get('protocol')!='canonical-coach' or value.get('protocol_version')!=2:
             raise DomainError('unsupported_version','Expected canonical protocol v2; keep the legacy connector until the host migration is complete.')
+        self.auto_apply_capable_host = AUTO_APPLY_CAPABILITY in value.get('supported_client_capabilities', [])
         return value
 
     def canonical_query(self, operation, parameters):
