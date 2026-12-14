@@ -69,6 +69,29 @@ class StandaloneTests(unittest.TestCase):
         with cli.HostRuntime(Database(self.path)) as runtime:
             self.assertIsNotNone(runtime.lease)
 
+    def test_runtime_failure_unwinds_server_worker_and_owner(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(['init', '--database', str(self.path)]), 0)
+        server, worker = Mock(), Mock()
+        original = cli.HostRuntime
+        runtimes = []
+        tokens = []
+        def runtime(*args, **kwargs):
+            value = original(*args, **kwargs)
+            runtimes.append(value)
+            return value
+        def serve(**kwargs):
+            tokens.append(runtimes[0].lease.token)
+            runtimes[0]._mark_failed('lease_check', cli.StorageError('busy'))
+            server.service_actions()
+        server.serve_forever.side_effect = serve
+        with patch.object(cli, 'HostRuntime', side_effect=runtime), patch.object(cli, 'make_http_server', return_value=server), patch.object(cli.HostJobs, 'start_worker', return_value=worker), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(['serve', '--database', str(self.path)]), 2)
+        server.server_close.assert_called_once()
+        worker.join.assert_called_once_with(timeout=6)
+        with original(Database(self.path)) as replacement:
+            self.assertGreater(replacement.lease.token, tokens[0])
+
     def test_sigterm_policy_is_restored_on_startup_failure(self):
         previous = signal.getsignal(signal.SIGTERM)
         with redirect_stderr(io.StringIO()):

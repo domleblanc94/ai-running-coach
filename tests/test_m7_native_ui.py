@@ -23,6 +23,26 @@ assert.match(context.nativeBridgeCard(),/Rotate connector key/);assert.match(con
         self.assertNotIn("localStorage.setItem('native",text)
         self.assertIn('function navigate(view){clearBridgeToken()',text)
 
+    def test_settings_save_preserves_pairing_and_uses_current_revision(self):
+        script=r'''const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const src=fs.readFileSync(process.argv[1],'utf8'),start=src.indexOf('function nativeBridgeCard()'),end=src.indexOf('async function configureHost',start);
+let posted,dialogs=0;
+const context={state:{nativeBridge:{enabled:true,revision:7}},FormData:class{get(name){return name==='allowed_origins'?'http://192.168.1.10:8100':'192.168.1.21/32';}},esc:String,textArea:()=>'', $:()=>null,post:async(path,body)=>{posted={path,body};return {enabled:true,revision:8};},loadSettings:async()=>{},render(){},showDialog(){dialogs++;},toast(){}};
+vm.createContext(context);vm.runInContext(src.slice(start,end),context);
+(async()=>{let html=context.nativeBridgeCard();assert.match(html,/Save connection settings/);assert.match(html,/Replace settings and rotate key/);assert.match(html,/keeps the existing key and desktop pairing/);await context.saveNativeBridge({});assert.equal(posted.path,'api/native/bridge/settings');assert.equal(posted.body.expected_revision,7);assert.equal(posted.body.peer_networks[0],'192.168.1.21/32');assert.equal(dialogs,0);await context.saveNativeBridge({},true);assert.equal(posted.path,'api/native/bridge/enable');assert.equal(posted.body.expected_revision,undefined);context.state.nativeBridge.enabled=false;html=context.nativeBridgeCard();assert.match(html,/Enable connector/);assert.doesNotMatch(html,/>Save connection settings<|data-native-bridge="replace"/);await context.saveNativeBridge({});assert.equal(posted.path,'api/native/bridge/enable');console.log('ok');})().catch(error=>{console.error(error);process.exitCode=1;});'''
+        source=Path(__file__).parents[1]/'multisport_coach/web_assets/app.js'
+        result=subprocess.run(['node','-e',script,str(source)],capture_output=True,text=True,check=True)
+        self.assertIn('ok',result.stdout)
+
+    def test_training_pending_review_banner_uses_saved_pending_proposals_only(self):
+        script=r'''const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const src=fs.readFileSync(process.argv[1],'utf8'),start=src.indexOf('function pendingReviewBanner()'),end=src.indexOf('function renderTraining()',start);
+const context={state:{rows:{}}};vm.createContext(context);vm.runInContext(src.slice(start,end),context);
+assert.equal(context.pendingReviewBanner(),'');context.state.rows.proposal=[{payload:{state:'applied'}}];assert.equal(context.pendingReviewBanner(),'');context.state.rows.proposal.push({payload:{state:'pending'}});const html=context.pendingReviewBanner();assert.match(html,/Plan changes ready for review/);assert.match(html,/data-view="jobs"/);assert.doesNotMatch(html,/data-proposal-action|data-action="review"/);assert.match(src.slice(end,src.indexOf('function render',end+10)),/pendingReviewBanner\(\)/);console.log('ok');'''
+        source=Path(__file__).parents[1]/'multisport_coach/web_assets/app.js'
+        result=subprocess.run(['node','-e',script,str(source)],capture_output=True,text=True,check=True)
+        self.assertIn('ok',result.stdout)
+
     def test_course_upload_discloses_lookup_and_sends_explicit_choice(self):
         script=r'''const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const src=fs.readFileSync(process.argv[1],'utf8');

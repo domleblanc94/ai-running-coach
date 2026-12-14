@@ -64,6 +64,7 @@ class HostRuntime:
         self._stop = threading.Event()
         self._failed = threading.Event()
         self.failure_code = None
+        self.failure_reason = None
         self._state_lock = threading.RLock()
         self._work_lock = threading.RLock()
         self._active = False
@@ -108,11 +109,13 @@ class HostRuntime:
         first_failure = not self._failed.is_set()
         if first_failure:
             self.failure_code = stage + '_' + category
+            reason = getattr(error, 'details', {}).get('lease_state') if isinstance(error, StorageError) else None
+            self.failure_reason = reason if reason in {'missing', 'owner_changed', 'token_changed', 'expired'} else 'unspecified'
         self._failed.set()
         self._stop.set()
         if first_failure:
             try:
-                logging.getLogger(__name__).error('Workspace runtime stopped: %s. Check prior ownership and restart the app; no automatic reacquisition.', self.failure_code)
+                logging.getLogger(__name__).error('Workspace runtime stopped: %s (%s). Check prior ownership and restart the app; no automatic reacquisition.', self.failure_code, self.failure_reason)
             except Exception:
                 pass  # A broken log handler must never prevent fail-closed flags.
 
@@ -195,11 +198,26 @@ class HostRuntime:
         except Exception:
             return True
 
+    def raise_if_failed(self):
+        """Called by the serving thread so normal cleanup releases ownership."""
+        if self._failed.is_set():
+            raise StorageError('not_ready', {'reason': self.failure_code})
+
+    def _check_running(self):
+        if not self._active or self._failed.is_set() or self._stop.is_set():
+            raise StorageError('not_ready', {'reason': self.failure_code or 'host_inactive'})
+
     def check_active(self, *, external=False):
+        # Archive reads and hashing can block on storage. They must not hold the
+        # renewal mutex; recheck lifecycle and the durable fence after the proof.
         with self._state_lock:
-            if not self._active or self._failed.is_set() or self._stop.is_set():
-                raise StorageError('not_ready', {'reason': self.failure_code or 'host_inactive'})
-            if external and (self.readonly or self._offline()):
+            self._check_running()
+            if external and self.readonly:
+                raise StorageError('forbidden', {'reason': 'host_external_effects_disabled'})
+        offline = self._offline() if external else False
+        with self._state_lock:
+            self._check_running()
+            if offline:
                 raise StorageError('forbidden', {'reason': 'host_external_effects_disabled'})
             if not self.readonly:
                 try:

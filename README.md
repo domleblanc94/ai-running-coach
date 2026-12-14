@@ -1,6 +1,8 @@
 # AI Multisport Coach — canonical prerelease
 
-**2.0.0rc4** is the canonical major-version candidate. It is a prerelease under review; published package/image versions remain authoritative. Install or update manually after reviewing the candidate and verifying migration of your current installation.
+RC5 keeps lease renewal responsive during archive proofs, exits cleanly when writer ownership fails, and reports redacted failure guidance. Desktop connection settings can preserve the existing pairing while updating the private peer policy; pending training reviews remain visible.
+
+**2.0.0rc5** is the canonical major-version candidate. It is a prerelease under review; published package/image versions remain authoritative. Install or update manually after reviewing the candidate and verifying migration of your current installation.
 
 RC4 adds an explicit, default-off MCP auto-approval policy for new future plan/session proposals from capable desktop clients, a separate scheduled-review mode, and sanitized writer-failure diagnostics. Existing pending proposals and athlete settings remain manual; schedules and saved modes are preserved.
 

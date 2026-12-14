@@ -225,8 +225,10 @@ class Transaction:
 
     def check_lease(self, lease, now):
         row = self.connection.execute("SELECT * FROM workspace_owner WHERE singleton=1").fetchone()
-        if not row or row['owner'] != lease.owner or row['token'] != lease.token or row['expires_at'] <= now:
-            raise StorageError("busy", {"reason": "stale_lease"})
+        state = ('missing' if not row else 'owner_changed' if row['owner'] != lease.owner else
+                 'token_changed' if row['token'] != lease.token else 'expired' if row['expires_at'] <= now else None)
+        if state:
+            raise StorageError("busy", {"reason": "stale_lease", "lease_state": state})
 
     def get(self, kind, id):
         row = self.connection.execute("SELECT e.*,r.payload FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind=? AND e.id=?", (kind, id)).fetchone()

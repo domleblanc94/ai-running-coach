@@ -108,6 +108,35 @@ class HostRuntimeTests(unittest.TestCase):
             self.assertTrue(host.command(lambda service: renewed.wait(2)))
             self.assertEqual(host.lease.token, token)
 
+    def test_slow_offline_proof_does_not_starve_periodic_renewal(self):
+        entered, renewed = threading.Event(), threading.Event()
+        with HostRuntime(self.db, lease_ttl=1, renew_interval=.05) as host:
+            original = host.renew
+            def renewal():
+                result = original()
+                if entered.is_set():
+                    renewed.set()
+                return result
+            host.renew = renewal
+            def proof():
+                entered.set()
+                self.assertTrue(renewed.wait(2), 'archive proof blocked lease renewal')
+                return False
+            host._offline = proof
+            host.check_active(external=True)
+            self.assertFalse(host._failed.is_set())
+
+    def test_external_proof_rechecks_failure_before_client_creation(self):
+        factory = Mock()
+        with HostRuntime(self.db, source_factory=factory) as host:
+            def proof():
+                host._mark_failed('lease_check', StorageError('busy'))
+                return False
+            host._offline = proof
+            with self.assertRaises(StorageError):
+                host.run_tick('source', lambda client, context: self.fail('must not run'))
+            factory.assert_not_called()
+
     def test_source_tick_uses_new_run_ids_factory_and_secret_injection(self):
         client = Mock()
         contexts = []

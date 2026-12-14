@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "release": "2.0.0rc4",
+  "release": "2.0.0rc5",
   "license_status": "selected",
   "files": [
     {
@@ -25,7 +25,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "5fcf36fa460f7ae655e35c6ca856f1176ae53412c36e42c1832162eb260b90ea"
+      "sha256": "7398a19e97b73d548e6decdd77249dab7921e54fda64065a0a3ab939162c0894"
     },
     {
       "path": "activity_details.py",
@@ -245,7 +245,7 @@
     },
     {
       "path": "multisport_coach/__main__.py",
-      "sha256": "9d2a237b890d1180e19db5f7540c7e11fa5b27e20e91806384fe761ee946af9f"
+      "sha256": "dadbccc2d39eeea6bf605a33bc4e7b740b73ac6941d8fd426f2479493bb575f5"
     },
     {
       "path": "multisport_coach/adapters.py",
@@ -317,7 +317,7 @@
     },
     {
       "path": "multisport_coach/host_runtime.py",
-      "sha256": "58e3b4f1899df759f7dfb75b9a046b60ee551fcc72f43268225406a376dde08a"
+      "sha256": "b0d6a111b06da7986cc17f643fa5cfed0fd6c237a8fd982794deea59d67e4ff6"
     },
     {
       "path": "multisport_coach/host_secrets.py",
@@ -401,7 +401,7 @@
     },
     {
       "path": "multisport_coach/storage/database.py",
-      "sha256": "6633d66f7903b321326cad8f6885e0e2e155f09dc32acacf8d969c76511b88e2"
+      "sha256": "15cf1d5b64a9fe7f9683812dcf50af061527c0d6821402b5a2770b49ff84fde5"
     },
     {
       "path": "multisport_coach/storage/ingestion_repository.py",
@@ -457,7 +457,7 @@
     },
     {
       "path": "multisport_coach/web_assets/app.js",
-      "sha256": "ddcaea0be7a4122a026a8a42c3b34df0db7fe417455f7175af476d90f3e841fe"
+      "sha256": "01463e57815f1c2d3d23e41299ba5c89c180f90bf50d38325015b97defd6a7ca"
     },
     {
       "path": "multisport_coach/web_assets/course-map.js",
@@ -497,7 +497,7 @@
     },
     {
       "path": "prepare_release.py",
-      "sha256": "72620dc194ce54db07c87103d67a04fa0410dc329429d23ddb84d4a46517a15c"
+      "sha256": "cb6c6288c5433a1c8da6cd5fe0ad2566a5104e0f6a56c1a281a0477f64ddc571"
     },
     {
       "path": "publish_if_ready.py",
@@ -505,7 +505,7 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "b5dc083e024c9190ec6933d28e5fe071697dc21541525ea0836d81b22337f00b"
+      "sha256": "243634b2d11a15132ba812dc316c33397e0ad9271bc239ec90d44470b531fb7f"
     },
     {
       "path": "race_elevation.py",
@@ -729,7 +729,7 @@
     },
     {
       "path": "tests/test_m7_host_runtime.py",
-      "sha256": "c0978b781ff647ad40a70a992e828e970c19cbfb22527025616b1dd9e2e2722d"
+      "sha256": "c51a23bf4b8dd508a9e19b3379fd06d05a0962bad55d04ca88bab3762bb975f5"
     },
     {
       "path": "tests/test_m7_host_secrets.py",
@@ -745,7 +745,7 @@
     },
     {
       "path": "tests/test_m7_native_ui.py",
-      "sha256": "78e71e273448d4d4fbadee98ba3ad28b275a1bfb9c67290d2b33612324e08b7c"
+      "sha256": "58dadede00ea9bd14a540f03fa009df25ebcdafd3844f15052fcee423bc87cf4"
     },
     {
       "path": "tests/test_m7_optional_maps.py",
@@ -765,11 +765,11 @@
     },
     {
       "path": "tests/test_m7_runtime_failure_notice.py",
-      "sha256": "46058ab37a5770a9f1513b5b7c441b43561eb6fc36010d25d755d0b849d723e3"
+      "sha256": "c95188cbc73c9bc491d1f00cd384fcf939c4ae3fabf74321f5a6b478251b25ec"
     },
     {
       "path": "tests/test_m7_standalone.py",
-      "sha256": "6c05e669497cffef7b7d824199e177c38b093dc9026f9ffa51bb64916d21c338"
+      "sha256": "cc406b96081a50e93e52a627aded7f233b20c92c4f1777c90cf73a1a52201fb9"
     },
     {
       "path": "tests/test_m7_transport.py",

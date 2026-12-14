@@ -47,3 +47,23 @@ class RuntimeFailureNoticeTests(unittest.TestCase):
                         with self.assertRaises(sqlite3.OperationalError):runtime.check_active()
                 self.assertEqual(runtime.failure_code,'lease_check_database_error')
                 self.assertNotIn('SYNTHETIC-SECRET',str(logs.output))
+
+    def test_stale_lease_subtypes_are_allowlisted_without_owner_or_token(self):
+        for sql,state in (("DELETE FROM workspace_owner", 'missing'),
+                          ("UPDATE workspace_owner SET owner='SYNTHETIC-SECRET'", 'owner_changed'),
+                          ("UPDATE workspace_owner SET token=token+1", 'token_changed'),
+                          ("UPDATE workspace_owner SET expires_at=0", 'expired')):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as root:
+                db=Database(Path(root)/'database.sqlite');initialize_workspace(db)
+                with HostRuntime(db) as runtime:
+                    connection = sqlite3.connect(db.path)
+                    try:
+                        connection.execute(sql); connection.commit()
+                    finally:
+                        connection.close()
+                    with self.assertLogs('multisport_coach.host_runtime',level='ERROR') as logs:
+                        with self.assertRaises(StorageError): runtime.check_active()
+                    self.assertEqual(runtime.failure_code, 'lease_check_storage_busy')
+                    self.assertEqual(runtime.failure_reason, state)
+                    self.assertNotIn('SYNTHETIC-SECRET', str(logs.output))
+                    with self.assertRaises(StorageError): runtime.raise_if_failed()

@@ -181,6 +181,7 @@ def _serve(args):
         router = HTTPRouter(runtime, auth, origins={origin}, jobs=jobs, secret_store=None if args.readonly else secret_store,
             mcp_token=token, mcp_principal=Principal(args.installation_id, 'standalone-mcp', args.athlete_id, role='mcp') if token else None)
         server = make_http_server(router, host=args.host, port=args.port)
+        server.service_actions = runtime.raise_if_failed
         worker = None
         try:
             if not args.readonly:
