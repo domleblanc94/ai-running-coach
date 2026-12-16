@@ -1,7 +1,7 @@
 """Bounded saved dashboard projection shared by native hosts; never dispatches."""
 from datetime import date, timedelta
 from .domain import day, require
-from .host_queries import recent_activities
+from .host_queries import recent_activities, activity_presentation
 
 
 def dashboard(service, principal, *, from_date=None, through_date=None):
@@ -26,10 +26,20 @@ def dashboard(service, principal, *, from_date=None, through_date=None):
         rows.update(plan=plans, session=sessions, report=[tx.get("report", identity) for identity in report_ids[:50]], proposal=[tx.get("proposal", identity) for identity in proposal_ids[:20]])
         applied_ids = [row[0] for row in tx.connection.execute("SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='proposal' AND e.athlete_id=? AND json_extract(r.payload,'$.state')='applied' AND json_extract(r.payload,'$.origin')='mcp_auto_apply' ORDER BY r.created_at DESC,e.id DESC LIMIT 5", (principal.athlete_id,))]
         rows["mcp_applications"] = [tx.get("proposal", identity) for identity in applied_ids]
+        # Calendar observations are independent of plans and explicit outcomes.
+        from .training_metrics import TrainingMetrics
+        from zoneinfo import ZoneInfo
+        calendar_start=from_date or (date.fromisoformat(today)-timedelta(days=date.fromisoformat(today).weekday())).isoformat()
+        calendar_end=through_date or (date.fromisoformat(calendar_start)+timedelta(days=6)).isoformat()
+        zone=ZoneInfo(rows['profile'][0]['payload']['timezone']) if rows['profile'] else ZoneInfo('UTC')
+        recorded,_=TrainingMetrics(service.database)._load_activities(tx,principal.athlete_id,zone,calendar_start,calendar_end)
+        calendar_items=sorted(recorded.values(),key=lambda item:(item['date'],item['id']))
+        rows['activity_calendar']=[activity_presentation(service,tx,principal,service._activity(tx.get('activity',item['id']))) for item in calendar_items[:200]]
         revisions = service._result_vector(tx, principal, rows)
-    activities = recent_activities(service, principal, limit=30)
+    activities = recent_activities(service, principal, limit=30, days=None)
     rows["activity"] = activities["value"]["items"]
-    return service._bounded({"ok": True, "status": "read", "value": rows, "next_session": next_session, "revisions": revisions, "as_of": service.clock(), "coverage": {"session_from": start, "session_through": end, "sessions_truncated": len(session_ids)>200, "reports_truncated": len(report_ids)>50, "proposals_truncated": len(proposal_ids)>20, "activities": activities["value"].get("ordering"), "activities_truncated": activities["value"].get("next_cursor") is not None}, "warnings": []})
+    rows["activity_history"] = {key:value for key,value in activities["value"].items() if key != "items"}
+    return service._bounded({"ok": True, "status": "read", "value": rows, "next_session": next_session, "revisions": revisions, "as_of": service.clock(), "coverage": {"session_from": start, "session_through": end, "sessions_truncated": len(session_ids)>200, "reports_truncated": len(report_ids)>50, "proposals_truncated": len(proposal_ids)>20, "activities": activities["value"].get("ordering"), "activity_calendar_truncated":len(calendar_items)>200,"activities_truncated": activities["value"].get("next_cursor") is not None}, "warnings": []})
 
 
 def course_outline(service, principal, *, course_version_id):

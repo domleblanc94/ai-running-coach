@@ -10,7 +10,7 @@ from .coaching_provider import EncodedInputBudget
 from .coaching_contracts import (ModePolicy, canonical, seal_snapshot, validate_snapshot, COMPILER_VERSION, PROMPT_VERSION, REVIEW_SCHEMA_VERSION, VALIDATOR_VERSION, POLICY_VERSION, SYSTEM_INSTRUCTION, REVIEW_JSON_SCHEMA)
 
 
-TRAINING_COMPILER_VERSION = "evidence-6-race-distance-wire-budget"
+TRAINING_COMPILER_VERSION = "evidence-7-daily-activity-batch"
 
 
 def compiler_policy_eligible(snapshot):
@@ -117,6 +117,38 @@ class EvidenceCompiler:
             references(mandatory)
             references(prescriptions)
             references(older_reports)
+            # Mandatory recordings do not depend on plan links or calendar age.
+            from .activity_coaching import activity_evidence
+            batch = []
+            unreviewed_count = 0
+            held_count = 0
+            held = []
+            for item in tx.connection.execute("SELECT s.payload FROM coaching_jobs j JOIN coaching_snapshots s USING(snapshot_id) WHERE j.athlete_id=? AND j.state='provider_result_unknown'", (principal.athlete_id,)):
+                held.extend(row['evidence'] for row in json.loads(item[0])['mandatory'].get('new_activity_batch', []))
+            batch_limit = 20 if selected_mode == 'advanced' else 8
+            for identity in tx.connection.execute("SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='activity' AND e.athlete_id=? ORDER BY COALESCE(json_extract(r.payload,'$.start_time'),json_extract(r.payload,'$.start_date'),'') DESC,r.created_at DESC,e.id", (principal.athlete_id,)):
+                recorded = tx.get('activity', identity[0])
+                if not self.service._trusted_activity(recorded):
+                    continue
+                evidence = activity_evidence(tx, recorded)
+                previous = tx.get('activity_coaching_review', recorded['id'])
+                if previous and all(previous['payload'].get(key) == value for key, value in evidence.items()):
+                    continue
+                unreviewed_count += 1
+                if evidence in held:
+                    held_count += 1
+                    continue
+                if len(batch) >= batch_limit:
+                    continue
+                batch.append({'activity_id': recorded['id'], 'evidence': evidence,
+                              'recording': self.service._activity(recorded),
+                              'completion': 'unknown unless explicitly confirmed in mandatory outcomes',
+                              'missing_fields': 'unknown; never zero or inferred'})
+                dependencies[f"activity:{recorded['id']}"] = recorded['revision']
+                if evidence['detail_revision']:
+                    dependencies[f"detail:{recorded['id']}"] = evidence['detail_revision']
+            mandatory['new_activity_batch'] = batch
+            mandatory['activity_review_coverage'] = {'unreviewed_recordings': unreviewed_count, 'selected_recordings': len(batch), 'pending_recordings': unreviewed_count - len(batch), 'held_unknown_submission': held_count, 'selection': 'Newest source date first; missing dates unknown. Older records pending. Unknown submissions held for explicit recovery.'}
             recent = (today - timedelta(days=policy.review_days)).isoformat()
             source_ok = "(json_extract(r.payload,'$.source')='garmin_personal' OR json_extract(r.payload,'$.source') GLOB 'local:*') AND json_extract(r.payload,'$.account_scope') IS NOT NULL AND json_extract(r.payload,'$.account_scope') NOT IN ('','legacy-unbound')"
             for field in ("metrics_source", "stream_source"):
@@ -199,6 +231,15 @@ class EvidenceCompiler:
                 elif prescriptions:
                     prescriptions.pop()
                     snapshot["selection"]["omitted_session_prescriptions"] += 1
+                elif len(snapshot['mandatory']['new_activity_batch']) > 1:
+                    # The batch is a bounded selection, not a claim that the
+                    # backlog was reviewed. Preserve the newest recording and
+                    # defer older ones when the actual provider wire is tighter.
+                    snapshot['mandatory']['new_activity_batch'].pop()
+                    coverage = snapshot['mandatory']['activity_review_coverage']
+                    coverage['selected_recordings'] -= 1
+                    coverage['pending_recordings'] += 1
+                    coverage['provider_budget_deferred_recordings'] = coverage.get('provider_budget_deferred_recordings', 0) + 1
                 else:
                     raise DomainError("not_ready", "Mandatory current intent/reports/constraints exceed configured input bounds; no dispatch admitted", {"reason": "review_mandatory_input_exceeded"})
                 snapshot["selection"]["selected_session_prescriptions"] = len(prescriptions)

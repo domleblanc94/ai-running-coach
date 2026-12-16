@@ -91,13 +91,26 @@ class HostJobsTests(unittest.TestCase):
             activity = tx.list('activity', self.principal.athlete_id)[0]
             self.assertIsNotNone(IngestionRepository(self.db).current_detail(tx, self.principal.athlete_id, activity['id']))
         tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
-        self.model_transport.response = ModelResponse(review([
+        model_review = review([
             {'kind': 'plan', 'id': 'synthetic-new-plan', 'data': {'title': 'Synthetic integrated plan', 'goal_ids': ['synthetic-goal']}},
-            {'kind': 'session', 'id': 'synthetic-new-session', 'data': {'plan_id': 'synthetic-new-plan', 'sport': 'running', 'date': tomorrow, 'duration_minutes': 20, 'instructions': 'Comfortable synthetic run'}}]))
+            {'kind': 'session', 'id': 'synthetic-new-session', 'data': {'plan_id': 'synthetic-new-plan', 'sport': 'running', 'date': tomorrow, 'duration_minutes': 20, 'instructions': 'Comfortable synthetic run'}}])
         admitted = self.admit()
         self.assertTrue(admitted['ok'], admitted)
-        result = self.jobs.review(self.principal, admitted['value']['job_id'])
         with self.db.read() as tx:
+            from multisport_coach.storage.coaching_repository import CoachingRepository
+            repository = CoachingRepository(self.db)
+            job = repository.get_job(tx, self.principal.athlete_id, admitted['value']['job_id'])
+            captured = repository.get_snapshot(tx, self.principal.athlete_id, job['snapshot_id'])
+        model_review['activity_reviews'] = [{'activity_id': row['activity_id'], 'comment': 'Recorded running load informs recovery for the next session.', 'uncertainties': ['Subjective effort unknown']} for row in captured['mandatory']['new_activity_batch']]
+        self.model_transport.response = ModelResponse(model_review)
+        result = self.jobs.review(self.principal, admitted['value']['job_id'])
+        self.assertEqual(result['status'], 'validated', result)
+        with self.db.read() as tx:
+            from multisport_coach.activity_coaching import activity_review_summary
+            saved_comment = activity_review_summary(tx, self.principal, activity['id'])
+            self.assertEqual(saved_comment['status'], 'reviewed')
+            self.assertIn('recovery', saved_comment['comment'])
+            self.assertEqual(tx.list('outcome', self.principal.athlete_id), [])
             proposal = tx.list('proposal', self.principal.athlete_id)[0]
             self.assertEqual(tx.list('plan'), [])
             expected = self.runtime.service_factory(self.db, self.runtime.lease)._vector(tx, self.principal)

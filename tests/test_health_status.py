@@ -15,7 +15,7 @@ import cron_daily_update as pipeline
 class HealthTests(unittest.TestCase):
     def project(self,root):
         p=root/'project';p.mkdir()
-        script=p/'upload.sh';script.write_text('scp -i ~/.ssh/test_key '+(p/'dashboard.html').as_posix()+' root@ha:/config/www/dashboard.html',encoding='utf-8')
+        script=p/'upload.sh';script.write_text('scp -i ~/.ssh/test_key '+shlex.quote((p/'dashboard.html').as_posix())+' root@ha:/config/www/dashboard.html',encoding='utf-8')
         return p,script
 
     def test_running_or_unfinished_attempt_cannot_inherit_green(self):
@@ -83,7 +83,7 @@ class HealthTests(unittest.TestCase):
     def test_transport_rejects_shell_construction_and_other_sources(self):
         with tempfile.TemporaryDirectory() as d:
             p,script=self.project(Path(d))
-            for text in ['scp other.html root@ha:/config/www/dashboard.html','scp '+(p/'dashboard.html').as_posix()+' root@ha:/config/www/dashboard.html; evil','echo hi\nscp '+(p/'dashboard.html').as_posix()+' root@ha:/config/www/dashboard.html']:
+            for text in ['scp other.html root@ha:/config/www/dashboard.html','scp '+shlex.quote((p/'dashboard.html').as_posix())+' root@ha:/config/www/dashboard.html; evil','echo hi\nscp '+shlex.quote((p/'dashboard.html').as_posix())+' root@ha:/config/www/dashboard.html']:
                 script.write_text(text)
                 with self.assertRaises(ValueError):health.transport_from_script(script,p)
 

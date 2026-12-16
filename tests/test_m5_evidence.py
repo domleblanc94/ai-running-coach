@@ -29,7 +29,8 @@ class TrainingEvidenceTests(fixtures.M5Fixture):
         self.assertTrue(corrected["ok"], corrected)
         results = []
         for mode in ("advanced", "low_token"):
-            policy = replace(ModePolicy.for_mode(mode), max_input_chars=16000, max_input_tokens=50000)
+            # Includes the mandatory per-recording commentary schema/batch.
+            policy = replace(ModePolicy.for_mode(mode), max_input_chars=18000, max_input_tokens=50000)
             snapshot = self.compiler.compile(self.principal, "Review current intent", provider_identity=PROVIDER, mode=mode, policy=policy)
             self.assertEqual(snapshot["versions"]["compiler"], TRAINING_COMPILER_VERSION)
             self.assertEqual(snapshot["mandatory"]["next_session_intent"]["id"], "s1")

@@ -80,15 +80,18 @@ def recent_activities(service, principal, *, limit=20, cursor=None, days=84):
     from .domain import fields, DomainError
     from .training_contracts import source_sql
     require(type(limit) is int and 1<=limit<=100, 'Recent activity limit must be 1..100')
-    require(type(days) is int and 1<=days<=366, 'Recent activity window must be 1..366 days')
+    require(days is None or type(days) is int and 1<=days<=366, 'Recent activity window must be 1..366 days, or null for all saved history')
     with service.database.read() as tx:
         today=service._today(tx,principal)
-        since=(date.fromisoformat(today)-timedelta(days=days-1)).isoformat()
+        since=(date.fromisoformat(today)-timedelta(days=days-1)).isoformat() if days is not None else None
         watermark=tx.collection_vector(principal.athlete_id,['activity'])
         stamp="COALESCE(julianday(json_extract(r.payload,'$.start_time')),julianday(json_extract(r.payload,'$.source_start_date_utc')),julianday(json_extract(r.payload,'$.start_date')))"
         base="SELECT e.id,e.revision,r.payload,"+stamp+" AS stamp FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='activity' AND e.athlete_id=? AND "+source_sql()
-        scope="SELECT * FROM ("+base+") WHERE stamp IS NULL OR (stamp>=julianday(?) AND stamp<julianday(?)+1)"
-        args=[principal.athlete_id,since,today]
+        scope="SELECT * FROM ("+base+")"
+        args=[principal.athlete_id]
+        if days is not None:
+            scope+=" WHERE stamp IS NULL OR (stamp>=julianday(?) AND stamp<julianday(?)+1)"
+            args.extend((since,today))
         after=''
         if cursor is not None:
             fields(cursor,{'schema_version','athlete_id','watermark','days','as_of_date','timestamp_jd','activity_id'}, {'schema_version','athlete_id','watermark','days','as_of_date','timestamp_jd','activity_id'})
@@ -108,6 +111,7 @@ def recent_activities(service, principal, *, limit=20, cursor=None, days=84):
         items=[]
         for row in rows[:limit]:
             item=service._activity({'kind':'activity','id':row['id'],'athlete_id':principal.athlete_id,'revision':row['revision'],'payload':json.loads(row['payload'])})
+            item=activity_presentation(service,tx,principal,item)
             item['timestamp_state']='unknown' if row['stamp'] is None else 'known_or_date_only'
             items.append(item)
         following=None
@@ -119,3 +123,21 @@ def recent_activities(service, principal, *, limit=20, cursor=None, days=84):
             'unknown_timestamp_policy':'Unknown timestamps remain eligible but cannot establish occurrence inside the requested date window.'}
         return service._bounded({'ok':True,'status':'read','value':value,'revisions':service._result_vector(tx,principal,value),
             'as_of':service.clock(),'warnings':[],'coverage':{'limit':limit,'days':days,'unknown_dates_are_not_recent_claims':True}})
+
+
+def activity_presentation(service, tx, principal, item):
+    """Saved recording context; suggestions never create links or completion."""
+    from .training_contracts import activity_local_date
+    from .activity_coaching import activity_review_summary
+    profiles=tx.list('profile',principal.athlete_id,limit=1)
+    zone=profiles[0]['payload']['timezone'] if profiles else 'UTC'
+    payload=item['payload']
+    local_date=activity_local_date(payload.get('start_time') or payload.get('source_start_date_utc'),payload.get('start_date'),zone)
+    suggestions=[]
+    if local_date and payload.get('sport'):
+        sql="SELECT e.id FROM entities e JOIN revisions r USING(kind,id,revision) WHERE e.kind='session' AND e.athlete_id=? AND json_extract(r.payload,'$.date')=? AND json_extract(r.payload,'$.sport')=? ORDER BY e.id LIMIT 11"
+        for row in tx.connection.execute(sql,(principal.athlete_id,local_date,payload['sport'])):
+            session=tx.get('session',row[0])
+            suggestions.append({'id':session['id'],'revision':session['revision'],'payload':{name:(session['payload'].get(name) or '')[:200] if name=='instructions' else session['payload'].get(name) for name in ('date','sport','instructions','duration_minutes','distance_m')},'basis':'Same athlete-local date and sport','confirmed':False})
+    return dict(item,local_date=local_date,suggested_sessions=suggestions[:10],suggestions_truncated=len(suggestions)>10,
+        coaching_review=activity_review_summary(tx,principal,item['id']))

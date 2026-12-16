@@ -1,6 +1,12 @@
 # AI Multisport Coach release review
 
-Status: **release 1.7.0 candidate**, intended for one athlete running a personal installation. Choose the [standalone setup guide](STANDALONE.md) or the [Home Assistant app](https://github.com/domleblanc94/ha-ai-running-coach). Repository, package and runtime identifiers remain unchanged. The version does not establish universal provider, model or watch compatibility; the evidence and remaining limits are recorded below. A separate personal Linux installation was backed up, migrated and checked against the official Garmin Personal API.
+Status: **release 2.0.0rc6 candidate**, intended for one athlete running a personal installation. Choose the [standalone setup guide](STANDALONE.md) or the [Home Assistant app](https://github.com/domleblanc94/ha-ai-running-coach). Repository, package and runtime identifiers remain unchanged. The version does not establish universal provider, model or watch compatibility; the evidence and remaining limits are recorded below. A separate personal Linux installation was backed up, migrated and checked against the official Garmin Personal API.
+
+## Release 2.0.0rc6 saved activities and daily commentary
+
+- Full saved history uses bounded pagination; week recordings and stored activity details retain explicit missing-data coverage. Reads do not trigger source or model calls.
+- Daily evidence includes bounded new/changed recordings independently of plan links and recording age. Validated per-recording comments persist even for no-change reviews; plan changes continue through the existing proposal policy.
+- Revision-based deduplication, known-invalid next-day attempt caps, unknown submission holds, legacy review compatibility and saved recovery states are exercised with synthetic offline evidence. Live athlete coaching quality remains unverified.
 
 ## Release 1.7.0 saved activity detail and ongoing coaching
 

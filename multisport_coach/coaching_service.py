@@ -89,6 +89,9 @@ class ReviewWorker:
             attempt = self.repository.reserve_attempt(self.lease, job_id, now=self.clock())
         except StorageError as error:
             if error.code in {"budget_exhausted", "not_ready", "stale_revision"}:
+                if error.code == 'budget_exhausted':
+                    with self.database.transaction(self.lease, now=self.clock()) as tx:
+                        tx.connection.execute("UPDATE coaching_jobs SET error_code='budget_exhausted',updated_at=? WHERE job_id=? AND state IN ('queued','retry_wait')", (self.clock(), job_id))
                 return {"status": error.code, "job_id": job_id}
             raise
         prepared = prepared.for_attempt(attempt["attempt_id"])

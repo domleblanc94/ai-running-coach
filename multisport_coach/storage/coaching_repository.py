@@ -131,6 +131,29 @@ class CoachingRepository:
             raise StorageError('invalid_input', {'reason': 'snapshot_question_mismatch'})
         policy = self._policy(tx)
         instant = _now(now)
+        if origin == 'scheduled':
+            # Schedule slots prevent duplicate ticks. This gate also prevents
+            # unchanged failed/unknown evidence being repaid on a later day.
+            previous = tx.connection.execute("SELECT j.* FROM coaching_jobs j WHERE j.installation_id=? AND j.athlete_id=? AND j.origin='scheduled' AND j.operation=? ORDER BY j.rowid DESC LIMIT 1", (self.installation_id, athlete_id, operation)).fetchone()
+            if previous:
+                prior = self.get_snapshot(tx, athlete_id, previous['snapshot_id'])
+                material = lambda value: {key: revision for key, revision in value['dependencies'].items() if key.startswith('collection:')}
+                same = previous['policy_revision'] == policy['revision'] and material(prior) == material(snapshot) and all(prior.get(key) == snapshot.get(key) for key in ('provider_identity', 'question', 'mode', 'versions'))
+                batch = snapshot['mandatory'].get('new_activity_batch', [])
+                prior_batch = prior['mandatory'].get('new_activity_batch', [])
+                if same and (batch == prior_batch or not batch):
+                    retry_invalid = previous['state'] == 'invalid_response' and prior['local_date'] != snapshot['local_date']
+                    if retry_invalid:
+                        attempts = 0
+                        for historical in tx.connection.execute("SELECT j.snapshot_id,COUNT(a.attempt_id) AS attempts FROM coaching_jobs j LEFT JOIN coaching_attempts a USING(job_id) WHERE j.installation_id=? AND j.athlete_id=? AND j.origin='scheduled' AND j.operation=? AND j.policy_revision=? GROUP BY j.job_id ORDER BY j.rowid DESC LIMIT 1000", (self.installation_id, athlete_id, operation, policy['revision'])):
+                            captured = self.get_snapshot(tx, athlete_id, historical['snapshot_id'])
+                            if material(captured) == material(snapshot) and all(captured.get(key) == snapshot.get(key) for key in ('provider_identity', 'question', 'mode', 'versions')):
+                                attempts += historical['attempts']
+                        retry_invalid = attempts < policy['max_attempts']
+                    if not retry_invalid:
+                        return dict(previous)
+                if prior['local_date'] == snapshot['local_date']:
+                    return dict(previous)
         fingerprint = digest([athlete_id, operation, question, snapshot['content_hash'], origin, policy['revision']])
         old = tx.connection.execute('SELECT * FROM coaching_jobs WHERE installation_id=? AND athlete_id=? AND fingerprint=? ORDER BY generation DESC LIMIT 1', (self.installation_id, athlete_id, fingerprint)).fetchone()
         generation, predecessor = 0, None

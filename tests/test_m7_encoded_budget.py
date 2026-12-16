@@ -137,6 +137,11 @@ class EncodedEvidenceBudgetTests(unittest.TestCase):
                 wire=self.counter(cfg)(compiler.prompt(snapshot),ModePolicy.for_mode('advanced'))
                 self.assertLessEqual(wire.input_bytes,cfg.max_request_bytes)
                 self.assertLessEqual(prepared.encoded_input_token_count+prepared.max_output_tokens,cfg.context_window_tokens)
+                coverage=snapshot['mandatory']['activity_review_coverage']
+                self.assertGreaterEqual(len(snapshot['mandatory']['new_activity_batch']),1)
+                self.assertEqual(coverage['selected_recordings'],len(snapshot['mandatory']['new_activity_batch']))
+                self.assertEqual(coverage['selected_recordings']+coverage['pending_recordings'],40)
+                self.assertGreater(coverage.get('provider_budget_deferred_recordings',0),0)
                 self.secret.assert_not_called();self.wire_transport.request.assert_not_called()
 
     def test_worker_persists_only_safe_preflight_codes_before_any_attempt(self):

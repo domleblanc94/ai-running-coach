@@ -8,9 +8,9 @@ from zoneinfo import ZoneInfo
 from .domain import DomainError, fields, require, text, vector
 
 COMPILER_VERSION = "evidence-1"
-PROMPT_VERSION = "coach-2-race"
-REVIEW_SCHEMA_VERSION = "review-2-race"
-VALIDATOR_VERSION = "validator-2-race"
+PROMPT_VERSION = "coach-3-activity-batch"
+REVIEW_SCHEMA_VERSION = "review-3-activity-batch"
+VALIDATOR_VERSION = "validator-3-activity-batch"
 POLICY_VERSION = "mode-1"
 ATTEMPT_PHASES = frozenset({"reserved", "dispatched", "response_received", "validated", "applied", "failed", "unknown"})
 BUDGET_STATES = frozenset({"reserved", "released", "spent", "uncertain"})
@@ -102,7 +102,7 @@ def seal_snapshot(data):
 
 def normalize_review(payload, *, policy=None, snapshot=None, trusted=False):
     """Provider output may author plan/session candidates only, never athlete facts."""
-    fields(payload, {"schema_version", "summary", "trajectory", "uncertainties", "changes", "rationale"}, {"schema_version", "summary", "trajectory", "uncertainties", "changes", "rationale"})
+    fields(payload, {"schema_version", "summary", "trajectory", "uncertainties", "changes", "rationale", "activity_reviews"}, {"schema_version", "summary", "trajectory", "uncertainties", "changes", "rationale"})
     require(type(payload["schema_version"]) is int and payload["schema_version"] in {1, 2}, "Unsupported review schema")
     text(payload["summary"], "review summary", 6000 if policy is None or policy.mode == "advanced" else 2000)
     require(payload["trajectory"] in {"on_track", "ahead", "behind", "insufficient_evidence"}, "Invalid trajectory")
@@ -113,6 +113,19 @@ def normalize_review(payload, *, policy=None, snapshot=None, trusted=False):
     require(isinstance(payload["changes"], list) and len(payload["changes"]) <= 100, "Invalid review changes")
     from .domain import validate
     result = deepcopy(payload)
+    comments = result.get('activity_reviews', [])
+    require(isinstance(comments, list) and len(comments) <= 200, 'Invalid activity commentary batch')
+    captured = {item['activity_id'] for item in (snapshot or {}).get('mandatory', {}).get('new_activity_batch', [])}
+    identifiers = []
+    for item in comments:
+        fields(item, {'activity_id', 'comment', 'uncertainties'}, {'activity_id', 'comment', 'uncertainties'})
+        text(item['activity_id'], 'activity ID', 256)
+        text(item['comment'], 'activity comment', 1200 if policy is None or policy.mode == 'advanced' else 500)
+        require(isinstance(item['uncertainties'], list) and len(item['uncertainties']) <= 5, 'Invalid activity uncertainties')
+        for uncertainty in item['uncertainties']:
+            text(uncertainty, 'activity uncertainty', 500)
+        identifiers.append(item['activity_id'])
+    require(len(identifiers) == len(set(identifiers)) and set(identifiers) == captured, 'Activity commentary must cover exactly the captured new recording batch')
     keys = []
     for item in result["changes"]:
         fields(item, {"kind", "id", "data"}, {"kind", "id", "data"})
@@ -159,5 +172,7 @@ STRATEGY_SECTION_SCHEMA = {"type": "object", "additionalProperties": False, "req
 SCENARIO_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["id", "title", "rationale", "conditions", "pickup_after_m", "sections"], "properties": {"id": {"enum": ["conservative", "ambitious"]}, "title": {"type": "string"}, "rationale": {"type": "string"}, "conditions": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string"}}, "pickup_after_m": {"type": ["number", "null"]}, "sections": {"type": "array", "maxItems": 12, "items": STRATEGY_SECTION_SCHEMA}}}
 STRATEGY_DATA_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["event_id", "course_version_id", "plan_id", "chosen_scenario", "summary", "fitness", "strategies"], "properties": {**{key: {"type": "string"} for key in ("event_id", "course_version_id", "plan_id", "summary")}, "chosen_scenario": {"enum": ["conservative", "ambitious"]}, "fitness": {"type": "object", "additionalProperties": False, "required": ["confidence", "evidence", "limitations"], "properties": {"confidence": {"enum": ["low", "moderate", "high"]}, **{key: {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"}} for key in ("evidence", "limitations")}}}, "strategies": {"type": "array", "minItems": 2, "maxItems": 2, "items": SCENARIO_SCHEMA}}}
 REVIEW_JSON_SCHEMA["properties"]["schema_version"]["const"] = 2
+REVIEW_JSON_SCHEMA['properties']['activity_reviews'] = {'type': 'array', 'maxItems': 200, 'items': {'type': 'object', 'additionalProperties': False, 'required': ['activity_id', 'comment', 'uncertainties'], 'properties': {'activity_id': {'type': 'string'}, 'comment': {'type': 'string'}, 'uncertainties': {'type': 'array', 'maxItems': 5, 'items': {'type': 'string'}}}}}
 REVIEW_JSON_SCHEMA["properties"]["changes"]["items"]["oneOf"].append({"type": "object", "additionalProperties": False, "required": ["kind", "id", "data"], "properties": {"kind": {"const": "strategy"}, "id": {"type": "string"}, "data": STRATEGY_DATA_SCHEMA}})
+SYSTEM_INSTRUCTION += ' Return activity_reviews with exactly one concise activity-specific comment and explicit uncertainties for every mandatory.new_activity_batch recording, even when changes is empty. Never comment on unselected recordings as reviewed. These are recorded activities regardless of plan links: account for their actual load and recovery in future advice, without inferring a planned-session completion, HR zones, physiology or a link. Missing dates and quantities remain unknown. In low_token mode keep each activity comment below 500 characters and keep total output within the captured limit. An activity comment is saved immediately after validation; future plan changes remain proposals for human Apply.'
 SYSTEM_INSTRUCTION += " For a captured race, use the SAME active plan, goals and budget for preparation, rehearsal, taper and recovery. Strategy requires exactly conservative then conditional ambitious scenarios covering every captured course section. Ambitious pickup is optional at a section boundary in the second half; retain conservative timing before it and explain go/no-go checks and conservative fallback, never make up lost time. Missing timed running evidence requires low confidence and null timing. Missing elevation is unknown, never flat; disconnected geometry blocks numerical pacing. Blank A/B/C targets mean finish. Preserve goal priorities, competing events, availability, configured sport zones and immutable performed intent. Phase labels and timing are coach-authored descriptive decisions, never inferred from distance/date. Past races support retrospective and future recovery only; never author a future execution strategy or rewrite history. No invented weather, aid stations, technical terrain or nutrition tolerance."

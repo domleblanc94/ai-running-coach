@@ -25,7 +25,7 @@ SOURCE_FILES += ["multisport_coach/race_contracts.py", "multisport_coach/race_co
 
 
 # Explicit canonical host source allowlist; no credentials, jobs or artifact stores.
-SOURCE_FILES += ["multisport_coach/__main__.py", "multisport_coach/host_runtime.py", "multisport_coach/host_jobs.py", "multisport_coach/host_config.py", "multisport_coach/host_secrets.py", "multisport_coach/host_transport.py", "multisport_coach/host_queries.py", "multisport_coach/host_views.py", "multisport_coach/host_setup.py", "multisport_coach/canonical_mcp.py", "multisport_coach/canonical_relay.py", "multisport_coach/canonical_exports.py", "multisport_coach/web_assets/index.html", "multisport_coach/web_assets/app.js", "multisport_coach/web_assets/styles.css", "multisport_coach/web_assets/course-map.js", "multisport_coach/web_assets/leaflet/leaflet.js", "multisport_coach/web_assets/leaflet/leaflet.css", "multisport_coach/web_assets/leaflet/LICENSE", "multisport_coach/web_assets/leaflet/sources.json", "multisport_coach/production_migration.py", "scripts/check_installed_artifact.py", "scripts/check_wheel_privacy.py"]
+SOURCE_FILES += ["multisport_coach/__main__.py", "multisport_coach/host_runtime.py", "multisport_coach/host_jobs.py", "multisport_coach/host_config.py", "multisport_coach/host_secrets.py", "multisport_coach/host_transport.py", "multisport_coach/host_queries.py", "multisport_coach/host_views.py", "multisport_coach/host_setup.py", "multisport_coach/canonical_mcp.py", "multisport_coach/canonical_relay.py", "multisport_coach/canonical_exports.py", "multisport_coach/web_assets/index.html", "multisport_coach/web_assets/app.js", "multisport_coach/web_assets/styles.css", "multisport_coach/web_assets/course-map.js", "multisport_coach/web_assets/leaflet/leaflet.js", "multisport_coach/web_assets/leaflet/leaflet.css", "multisport_coach/web_assets/leaflet/LICENSE", "multisport_coach/web_assets/leaflet/sources.json", "multisport_coach/production_migration.py", "multisport_coach/activity_coaching.py", "scripts/check_installed_artifact.py", "scripts/check_wheel_privacy.py"]
 
 
 def build_release(source,output,create_archive=True):
@@ -48,7 +48,7 @@ def build_release(source,output,create_archive=True):
             raise ValueError("Release sources must be regular files within the checkout: "+name)
         if not origin.is_file():raise ValueError("Required release source missing: "+name)
         target=output/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(origin,target)
-    manifest={"format":1,"release":"2.0.0rc5","license_status":"selected" if (output/"LICENSE").exists() else "pending maintainer decision","files":[{"path":name,"sha256":hashlib.sha256((output/name).read_bytes()).hexdigest()} for name in sorted(set(paths))]}
+    manifest={"format":1,"release":"2.0.0rc6","license_status":"selected" if (output/"LICENSE").exists() else "pending maintainer decision","files":[{"path":name,"sha256":hashlib.sha256((output/name).read_bytes()).hexdigest()} for name in sorted(set(paths))]}
     (output/"release-manifest.json").write_text(json.dumps(manifest,indent=2)+"\n",encoding="utf-8")
     if not create_archive:return output
     with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:

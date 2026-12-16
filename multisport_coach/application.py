@@ -609,6 +609,8 @@ class CoachService:
                         proposal, _ = self._dispatch(tx, principal, "submit_proposal", {"id": proposal_id, "summary": review["summary"], "changes": review["changes"]}, dependencies)
                         proposal = tx.put("proposal", proposal_id, principal.athlete_id, dict(proposal["payload"], origin=job["origin"], provider_review={"attempt_id": attempt_id, "snapshot_id": snapshot["snapshot_id"], "validator_version": validator_version}), proposal["revision"])
                 result = repository.finish_validation(tx, attempt_id, validator_version=validator_version, outcome="valid", review=review, proposal_id=proposal["id"] if proposal else None, athlete_id=principal.athlete_id, now=self._coaching_now())
+                from .activity_coaching import save_activity_reviews
+                save_activity_reviews(tx, principal, snapshot, review, result['review_id'], self.clock())
                 if proposal and job["origin"] == "scheduled" and principal.role == "scheduler" and principal.autonomous_apply and proposal["payload"]["state"] == "pending":
                     expected = dict(snapshot["dependencies"], **{f"proposal:{proposal['id']}": proposal["revision"]})
                     applied, _ = self._dispatch(tx, principal, "apply_proposal", {"proposal_id": proposal["id"]}, expected)
@@ -659,6 +661,24 @@ class CoachService:
                         raise
                     budget = {"configured": False, "daily_limit": None, "run_limit": None, "used": None, "reason": "coaching_policy_required"}
                 value = {"last_successful_review": latest, "current_dependencies_match": eligible, "current_compiler_policy": policy_current, "eligibility_reason": "stale_compiler_policy" if policy_current is False else "current" if eligible else "stale_material_or_date" if latest else "no_review", "budget": budget, "readiness": readiness}
+                recent_job = tx.connection.execute("SELECT * FROM coaching_jobs WHERE installation_id=? AND athlete_id=? ORDER BY rowid DESC LIMIT 1", (principal.installation_id, principal.athlete_id)).fetchone()
+                value['latest_job'] = dict(recent_job) if recent_job else None
+                from .activity_coaching import activity_evidence
+                total, reviewed = 0, 0
+                for row in tx.list('activity', principal.athlete_id, limit=10000):
+                    if not self._trusted_activity(row):
+                        continue
+                    total += 1
+                    saved = tx.get('activity_coaching_review', row['id'])
+                    if saved and all(saved['payload'].get(key) == item for key, item in activity_evidence(tx, row).items()):
+                        reviewed += 1
+                value['activity_review_coverage'] = {'eligible_recordings': total, 'reviewed_recordings': reviewed, 'pending_recordings': total - reviewed}
+                if recent_job:
+                    captured = repository.get_snapshot(tx, principal.athlete_id, recent_job['snapshot_id'])
+                    value['last_batch_coverage'] = captured['mandatory'].get('activity_review_coverage')
+                    state = recent_job['state']
+                    value['action_required'] = state in {'provider_result_unknown', 'invalid_response', 'blocked_input', 'stale_context', 'failed', 'expired'} or recent_job['error_code'] == 'budget_exhausted'
+                    value['recovery'] = ('Provider submission outcome is unknown. The saved submission is held; automatic replay is disabled. Inspect the job before an explicit retry decision. New unrelated recordings can still receive a daily review.' if state == 'provider_result_unknown' else 'Inspect the saved job and budget, resolve the reported issue, then explicitly request a new review. Previous validated commentary is retained.' if value['action_required'] else None)
             else:
                 raise DomainError("invalid_input", "Unsupported coaching query")
             return self._bounded({"ok": True, "status": "read", "value": value, "revisions": self._vector(tx, principal), "as_of": self.clock(), "warnings": [], "readiness": readiness})
